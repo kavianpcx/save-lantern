@@ -92,20 +92,36 @@ internal sealed class EditorForm : Form
         finder.PlaceholderText = "Find a key or JSON pointer";
         finder.MaxLength = 512;
         finder.AccessibleName = "Search saved fields";
-        finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.FixedSingle;
+        finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.None;
         finder.TextChanged += (_, _) => { edits.Stop(); if (previous != null) edits.Start(); };
-        left.Controls.Add(finder,0,1);
+        left.Controls.Add(FocusFrame(finder, new Padding(0,1,0,5), new Padding(6,4,6,2)),0,1);
         tree.Dock = DockStyle.Fill;
         tree.Margin = Padding.Empty;
         tree.BackColor = Inset;
         tree.ForeColor = Ink;
         tree.LineColor = Rule;
-        tree.BorderStyle = BorderStyle.FixedSingle;
+        tree.BorderStyle = BorderStyle.None;
+        tree.DrawMode = TreeViewDrawMode.OwnerDrawText;
+        tree.DrawNode += (_, e) =>
+        {
+            if ((e.State & TreeNodeStates.Selected) == 0 || e.Bounds.Width <= 0 ||
+                e.Bounds.Height <= 0 || e.Node == null)
+            {
+                e.DrawDefault = true;
+                return;
+            }
+            using var shade = new SolidBrush(Rule);
+            e.Graphics.FillRectangle(shade, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, e.Node.Text, e.Node.NodeFont ?? tree.Font, e.Bounds, Ink,
+                TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter);
+            if (tree.Focused)
+                ControlPaint.DrawFocusRectangle(e.Graphics, e.Bounds, Accent, Rule);
+        };
         tree.HideSelection = false;
         tree.AccessibleName = "Save field tree";
         tree.BeforeExpand += (_, e) => { if (e.Node is TreeNode n && n.Nodes.Count == 1 && n.Nodes[0].Tag == null && n.Tag is Entry item) AddChildren(n,item); };
         tree.AfterSelect += (_, e) => SelectEntry(e.Node?.Tag as Entry);
-        left.Controls.Add(tree,0,2);
+        left.Controls.Add(FocusFrame(tree, Padding.Empty, new Padding(3)),0,2);
 
         var body = VStack(PanelBackground, -30, -1, -40);
         body.Margin = new Padding(0,7,0,0);
@@ -113,7 +129,7 @@ internal sealed class EditorForm : Form
         field = TextLine("Select a field", Muted, 9, true);
         body.Controls.Add(field,0,0);
         StyleEditor(value, "Selected field value JSON");
-        body.Controls.Add(value,0,1);
+        body.Controls.Add(FocusFrame(value, Padding.Empty, new Padding(6,4,6,4)),0,1);
         apply = Button("Apply field", "Apply selected field edit");
         apply.Margin = new Padding(0,6,0,0); apply.Width = 110;
         apply.Click += (_, _) => ApplyField();
@@ -138,10 +154,10 @@ internal sealed class EditorForm : Form
             PutStatus("Edited · Validate JSON or save a copy.");
             edits.Stop(); edits.Start();
         };
-        right.Controls.Add(raw,0,1);
+        right.Controls.Add(FocusFrame(raw, Padding.Empty, new Padding(8,5,8,5)),0,1);
         edits.Tick += (_, _) => { edits.Stop(); if (previous != null) Reindex(false); };
 
-        status = TextLine("Ready · Local files only", Muted, 9, true);
+        status = TextLine("Ready · Local files only", Muted, 10, true);
         status.Padding = new Padding(18,0,0,0);
         status.AccessibleName = "Status";
         root.Controls.Add(status,0,3);
@@ -205,6 +221,18 @@ internal sealed class EditorForm : Form
         b.FlatAppearance.MouseOverBackColor = isClose ? Color.FromArgb(179, 49, 67)
             : primary ? Color.FromArgb(209, 234, 98) : Rule;
         if (chrome) b.Dock = DockStyle.Fill;
+        b.Enter += (_, _) => b.Invalidate();
+        b.Leave += (_, _) => b.Invalidate();
+        b.Paint += (_, e) =>
+        {
+            if (!b.Focused || !b.Enabled) return;
+            float scale = b.DeviceDpi / 96f;
+            float inset = 2.5f * scale;
+            var bounds = b.ClientRectangle;
+            if (bounds.Width <= 2 * inset || bounds.Height <= 2 * inset) return;
+            using var ring = new Pen(b.BackColor == Accent ? Inset : Accent, 1.5f * scale);
+            e.Graphics.DrawRectangle(ring, inset, inset, bounds.Width - 2 * inset, bounds.Height - 2 * inset);
+        };
         return b;
     }
 
@@ -249,13 +277,24 @@ internal sealed class EditorForm : Form
         return control;
     }
 
+    private static Panel FocusFrame(Control control, Padding margin, Padding insets)
+    {
+        var frame = new Panel { Dock = DockStyle.Fill, Margin = margin, BackColor = Rule, Padding = new Padding(1) };
+        var body = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Inset, Padding = insets };
+        body.Controls.Add(control);
+        frame.Controls.Add(body);
+        control.Enter += (_, _) => frame.BackColor = Accent;
+        control.Leave += (_, _) => frame.BackColor = Rule;
+        return frame;
+    }
+
     private static void StyleEditor(RichTextBox text, string name)
     {
         text.Dock = DockStyle.Fill;
         text.Margin = Padding.Empty;
         text.AccessibleName = name;
         text.Font = new Font("Consolas", 10);
-        text.ForeColor = Ink; text.BackColor = Inset; text.BorderStyle = BorderStyle.FixedSingle;
+        text.ForeColor = Ink; text.BackColor = Inset; text.BorderStyle = BorderStyle.None;
         text.DetectUrls = false;
         text.AcceptsTab = true;
         text.ScrollBars = RichTextBoxScrollBars.Both;
@@ -565,6 +604,15 @@ internal sealed class EditorForm : Form
             throw new InvalidOperationException("UI did not validate edited JSON.");
         if (save.BackColor != Accent || open.BackColor != Base)
             throw new InvalidOperationException("The active action did not update after opening a save.");
+        if (!save.Focus() || !save.Focused)
+            throw new InvalidOperationException("The primary action could not receive focus.");
+        var normal = Size;
+        Size = MinimumSize;
+        PerformLayout();
+        if (open.Top != save.Top || open.Parent == null || save.Right > open.Parent.ClientSize.Width)
+            throw new InvalidOperationException("Primary actions overflow the compact window.");
+        Size = normal;
+        PerformLayout();
         var preview = Environment.GetEnvironmentVariable("SAVELANTERN_PREVIEW");
         if (!string.IsNullOrEmpty(preview))
         {

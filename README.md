@@ -23,7 +23,7 @@ Not a compatibility clone of any web service. Arbitrary Unity/Godot/Unreal/Renâ€
 
 - Search keys and JSON pointers; a bounded tree keeps large lists manageable. Pick a scalar to apply a precise field edit. Containers can be edited in the raw JSON pane. Field edits reformat JSON without rounding number literals.
 - **Save Copy** never overwrites an existing file. Undo raw edits with Ctrl+Z; keep the game closed until you've verified the new copy.
-- Navy window chrome, custom minimize/maximize/restore/close, keyboard shortcuts: Ctrl+O open, Ctrl+F find, Ctrl+Enter validate, Ctrl+S save a new copy.
+- Navy window chrome, custom minimize/maximize/restore/close, visible keyboard focus, and shortcuts: Ctrl+O open, Ctrl+F find, Ctrl+Enter validate, Ctrl+S save a new copy.
 
 ## Build and test
 
