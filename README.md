@@ -2,6 +2,10 @@
 
 A lightweight native Windows editor for **your own offline game saves**. Inspect a save without uploading it, find a field, edit a value, then write a new copy. The original stays untouched.
 
+![Save Lantern v0.1.2 running on Windows, with the field tree, JSON editor, and Save Copy action](docs/save-lantern-windows.png)
+
+*Captured from the native Windows build using synthetic demo data.*
+
 ## Download and start
 
 1. Download the Windows x64 ZIP from [Releases](https://github.com/kavianpcx/save-lantern/releases) and extract the **whole** archive.
