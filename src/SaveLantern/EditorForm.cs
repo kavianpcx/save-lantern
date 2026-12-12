@@ -1,0 +1,517 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using SaveLantern.Core;
+
+namespace SaveLantern;
+
+internal sealed class EditorForm : Form
+{
+    private static readonly Color Ink = Color.FromArgb(235, 239, 251), Muted = Color.FromArgb(170, 179, 205),
+        Base = Color.FromArgb(17, 21, 33), PanelBackground = Color.FromArgb(24, 30, 47),
+        Inset = Color.FromArgb(13, 17, 28), Rule = Color.FromArgb(45, 54, 80),
+        Accent = Color.FromArgb(232, 252, 127), Warn = Color.FromArgb(255, 166, 162);
+    private readonly RichTextBox raw = new(), value = new();
+    private readonly TreeView tree = new();
+    private readonly TextBox finder = new();
+    private readonly Label caption = new(), status = new(), field = new();
+    private readonly Button save, apply, min, max, quit;
+    private readonly System.Windows.Forms.Timer edits = new() { Interval = 500 };
+    private SaveDocument? previous;
+    private JsonDocument? indexed;
+    private string? source;
+    private bool changing, dirty, smoke;
+    private sealed record Entry(string[] Address, JsonElement Value);
+
+    public EditorForm()
+    {
+        Text = "Save Lantern";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        AccessibleName = "Save Lantern";
+        FormBorderStyle = FormBorderStyle.None;
+        BackColor = Base;
+        ForeColor = Ink;
+        Font = new Font("Segoe UI", 10);
+        MinimumSize = new Size(840, 620);
+        Size = new Size(1140, 760);
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        KeyPreview = true;
+        AllowDrop = true;
+        Padding = new Padding(1);
+
+        var root = VStack(Base, -45, -112, -1, -28);
+        Controls.Add(root);
+        var title = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Inset, ColumnCount = 4, Margin = Padding.Empty };
+        title.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        for (int i = 0; i < 3; i++) title.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 49));
+        root.Controls.Add(title, 0, 0);
+        var brand = TextLine("◆   SAVE LANTERN    ·    Offline save editor", Ink, 11, true);
+        brand.Padding = new Padding(16, 0, 0, 0);
+        title.Controls.Add(brand, 0, 0);
+        brand.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Clicks == 1) DragTitle(); };
+        brand.DoubleClick += (_, _) => ToggleMax();
+        min = Button("—", "Minimize", false, Inset, chrome: true);
+        max = Button("□", "Maximize or restore", false, Inset, chrome: true);
+        quit = Button("×", "Close", false, Inset, chrome: true, isClose: true);
+        min.Click += (_, _) => WindowState = FormWindowState.Minimized;
+        max.Click += (_, _) => ToggleMax();
+        quit.Click += (_, _) => Close();
+        title.Controls.Add(min,1,0); title.Controls.Add(max,2,0); title.Controls.Add(quit,3,0);
+        Resize += (_, _) => max.Text = WindowState == FormWindowState.Maximized ? "❐" : "□";
+
+        var header = new Panel { Dock = DockStyle.Fill, BackColor = PanelBackground, Margin = Padding.Empty, Padding = new Padding(18, 10, 18, 10) };
+        root.Controls.Add(header, 0, 1);
+        var bar = VStack(PanelBackground, -36, -22, -30);
+        header.Controls.Add(bar);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false };
+        bar.Controls.Add(actions, 0, 0);
+        var open = Button("Open file", "Open save file", true);
+        var check = Button("Validate JSON", "Validate JSON and refresh tree");
+        save = Button("Save copy", "Save an edited copy");
+        open.Click += (_, _) => OpenPicker();
+        check.Click += (_, _) => Reindex(true);
+        save.Click += (_, _) => SavePicker();
+        actions.Controls.Add(open); actions.Controls.Add(check); actions.Controls.Add(save);
+        caption = TextLine("NO SAVE LOADED    ·    Open or drop a supported file", Accent, 9, true);
+        bar.Controls.Add(caption, 0, 1);
+        bar.Controls.Add(TextLine("Edit a selected value or the raw JSON. Save Copy never changes the original file.", Muted),0,2);
+
+        var work = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Base, Margin = Padding.Empty, ColumnCount = 2,
+            Padding = new Padding(18, 14, 18, 10) };
+        work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 39));
+        work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 61));
+        root.Controls.Add(work,0,2);
+        var left = VStack(PanelBackground, -28, -34, -1, -162);
+        left.Padding = new Padding(10,6,10,8);
+        left.Margin = new Padding(0,0,9,0);
+        work.Controls.Add(left,0,0);
+        left.Controls.Add(TextLine("FIELD EXPLORER", Muted, 9, true),0,0);
+        finder.Dock = DockStyle.Fill;
+        finder.Margin = new Padding(0,1,0,5);
+        finder.PlaceholderText = "Find a key or JSON pointer";
+        finder.AccessibleName = "Search saved fields";
+        finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.FixedSingle;
+        finder.TextChanged += (_, _) => { edits.Stop(); if (previous != null) edits.Start(); };
+        left.Controls.Add(finder,0,1);
+        tree.Dock = DockStyle.Fill;
+        tree.Margin = Padding.Empty;
+        tree.BackColor = Inset;
+        tree.ForeColor = Ink;
+        tree.LineColor = Rule;
+        tree.BorderStyle = BorderStyle.FixedSingle;
+        tree.HideSelection = false;
+        tree.AccessibleName = "Save field tree";
+        tree.BeforeExpand += (_, e) => { if (e.Node is TreeNode n && n.Nodes.Count == 1 && n.Nodes[0].Tag == null && n.Tag is Entry item) AddChildren(n,item); };
+        tree.AfterSelect += (_, e) => SelectEntry(e.Node?.Tag as Entry);
+        left.Controls.Add(tree,0,2);
+
+        var body = VStack(PanelBackground, -30, -1, -40);
+        body.Margin = new Padding(0,7,0,0);
+        left.Controls.Add(body,0,3);
+        field = TextLine("SELECT A FIELD", Muted, 9, true);
+        body.Controls.Add(field,0,0);
+        StyleEditor(value, "Selected field value JSON");
+        body.Controls.Add(value,0,1);
+        apply = Button("Apply field", "Apply selected field edit");
+        apply.Margin = new Padding(0,6,0,0); apply.Width = 110;
+        apply.Click += (_, _) => ApplyField();
+        body.Controls.Add(apply,0,2);
+
+        var right = VStack(PanelBackground, -28, -1);
+        right.Padding = new Padding(10,6,10,8);
+        right.Margin = Padding.Empty;
+        work.Controls.Add(right,1,0);
+        right.Controls.Add(TextLine("RAW JSON    ·    Exact numbers preserved", Muted, 9, true),0,0);
+        StyleEditor(raw, "Save JSON source");
+        raw.ReadOnly = true;
+        raw.Text = "Open a compatible offline save to start.\n\n"
+            + "Supported: plain JSON, JSON-based .sav/.save, RPG Maker MV and RPG Maker MZ.\n"
+            + "Game-specific encrypted or binary saves are not supported.";
+        raw.TextChanged += (_, _) =>
+        {
+            if (changing || previous is null) return;
+            dirty = true;
+            SelectEntry(null);
+            PutStatus("Edited · Validate JSON or save a copy.");
+            edits.Stop(); edits.Start();
+        };
+        right.Controls.Add(raw,0,1);
+        edits.Tick += (_, _) => { edits.Stop(); if (previous != null) Reindex(false); };
+
+        status = TextLine("READY    ·    LOCAL FILES ONLY", Muted, 9, true);
+        status.Padding = new Padding(18,0,0,0);
+        status.AccessibleName = "Status";
+        root.Controls.Add(status,0,3);
+        save.Enabled = false;
+        SelectEntry(null);
+        DragEnter += (_, e) =>
+        {
+            if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true) e.Effect = DragDropEffects.Copy;
+        };
+        DragDrop += (_, e) =>
+        {
+            if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
+                TryOpenFile(files[0]);
+            else PutStatus("Drop one file at a time.", true);
+        };
+        KeyDown += (_, e) =>
+        {
+            if (!e.Control) return;
+            if (e.KeyCode == Keys.O) { OpenPicker(); e.SuppressKeyPress = true; }
+            if (e.KeyCode == Keys.S && previous != null) { SavePicker(); e.SuppressKeyPress = true; }
+            if (e.KeyCode == Keys.F) { finder.Focus(); e.SuppressKeyPress = true; }
+            if (e.KeyCode == Keys.Enter && previous != null) { Reindex(true); e.SuppressKeyPress = true; }
+        };
+        FormClosing += (_, e) =>
+        {
+            if (!smoke && dirty && !DiscardChanges()) e.Cancel = true;
+        };
+        FormClosed += (_, _) => { edits.Dispose(); indexed?.Dispose(); };
+    }
+
+    private static TableLayoutPanel VStack(Color color, params int[] rows)
+    {
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty,
+            BackColor = color, ColumnCount = 1, RowCount = rows.Length };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        foreach (var row in rows) table.RowStyles.Add(row == -1 ? new RowStyle(SizeType.Percent,100) : new RowStyle(SizeType.Absolute,-row));
+        return table;
+    }
+
+    private static Label TextLine(string text, Color color, float size = 10, bool strong = false) => new()
+    {
+        Text = text, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+        Margin = Padding.Empty, ForeColor = color,
+        Font = new Font("Segoe UI",size,strong ? FontStyle.Bold : FontStyle.Regular)
+    };
+
+    private static Button Button(string text, string name, bool primary = false, Color? bg = null,
+        bool chrome = false, bool isClose = false)
+    {
+        var b = new Button
+        {
+            Text = text, AccessibleName = name, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
+            Margin = chrome ? Padding.Empty : new Padding(0,0,8,2),
+            ForeColor = primary ? Inset : Ink, BackColor = primary ? Accent : bg ?? Base,
+            UseVisualStyleBackColor = false, TabStop = true,
+            Width = chrome ? 49 : 129, Height = chrome ? 45 : 32,
+            Font = new Font("Segoe UI",chrome ? 15 : 9,chrome ? FontStyle.Regular : FontStyle.Bold),
+        };
+        b.FlatAppearance.BorderColor = Rule;
+        b.FlatAppearance.BorderSize = chrome || primary ? 0 : 1;
+        b.FlatAppearance.MouseOverBackColor = isClose ? Color.FromArgb(179, 49, 67)
+            : primary ? Color.FromArgb(209, 234, 98) : Rule;
+        if (chrome) b.Dock = DockStyle.Fill;
+        return b;
+    }
+
+    private static void StyleEditor(RichTextBox text, string name)
+    {
+        text.Dock = DockStyle.Fill;
+        text.Margin = Padding.Empty;
+        text.AccessibleName = name;
+        text.Font = new Font("Consolas", 10);
+        text.ForeColor = Ink; text.BackColor = Inset; text.BorderStyle = BorderStyle.FixedSingle;
+        text.DetectUrls = false;
+        text.AcceptsTab = true;
+        text.ScrollBars = RichTextBoxScrollBars.Both;
+        text.WordWrap = false;
+    }
+
+    private bool DiscardChanges() => MessageBox.Show(this, "Discard edits not saved to a copy?", "Save Lantern",
+        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    private void OpenPicker()
+    {
+        using var picker = new OpenFileDialog
+        {
+            Title = "Open an offline save",
+            Filter = "Supported saves|*.json;*.save;*.sav;*.rpgsave;*.rmmzsave|JSON|*.json|RPG Maker saves|*.rpgsave;*.rmmzsave",
+            Multiselect = false,
+            CheckFileExists = true
+        };
+        if (picker.ShowDialog(this) == DialogResult.OK) TryOpenFile(picker.FileName);
+    }
+
+    internal void TryOpenFile(string path)
+    {
+        if (dirty && !smoke && !DiscardChanges()) return;
+        try { OpenFile(path); }
+        catch (Exception ex) when (IsInputError(ex)) { PutStatus("Open failed · " + SafeError(ex), true); }
+    }
+
+    private void OpenFile(string path)
+    {
+        var loaded = SaveDocument.Load(path);
+        edits.Stop(); previous = loaded; source = path; dirty = false;
+        changing = true;
+        try { raw.Text = loaded.Json; raw.ReadOnly = false; finder.Clear(); }
+        finally { changing = false; }
+        caption.Text = Path.GetFileName(path) + "    ·    " + SaveDocument.Describe(loaded.Format);
+        save.Enabled = true;
+        Reindex(false);
+        PutStatus("Opened · " + SaveDocument.Describe(loaded.Format));
+    }
+
+    private void SavePicker()
+    {
+        if (previous is null || source is null) return;
+        using var picker = new SaveFileDialog
+        {
+            Title = "Save a new copy (original is preserved)",
+            InitialDirectory = Path.GetDirectoryName(source),
+            FileName = Path.GetFileNameWithoutExtension(source) + "-edited" + previous.Extension,
+            Filter = "Same save format|*" + previous.Extension,
+            DefaultExt = previous.Extension.TrimStart('.'),
+            AddExtension = true,
+            OverwritePrompt = false
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        try { SaveTo(picker.FileName); }
+        catch (Exception ex) when (IsInputError(ex)) { PutStatus("Save failed · " + SafeError(ex), true); }
+    }
+
+    private void SaveTo(string path)
+    {
+        if (previous is null) throw new InvalidOperationException("No save is open.");
+        previous.WriteCopy(path, raw.Text);
+        dirty = false;
+        PutStatus("Saved copy · " + Path.GetFileName(path) + " · original unchanged");
+    }
+
+    private void Reindex(bool explicitCheck)
+    {
+        if (previous is null) return;
+        if (changing) return;
+        var selection = (tree.SelectedNode?.Tag as Entry)?.Address;
+        try
+        {
+            SaveDocument.Validate(raw.Text);
+            var parsed = JsonDocument.Parse(raw.Text, new JsonDocumentOptions { MaxDepth = 128 });
+            tree.BeginUpdate();
+            try
+            {
+                tree.Nodes.Clear();
+                indexed?.Dispose();
+                indexed = parsed;
+                SelectEntry(null);
+                string query = finder.Text.Trim();
+                if (query == "")
+                {
+                    var top = MakeNode("root", new Entry([], parsed.RootElement));
+                    tree.Nodes.Add(top);
+                    top.Expand();
+                    if (selection != null) RestoreSelection(top, selection);
+                }
+                else
+                {
+                    var root = new TreeNode("Find results");
+                    tree.Nodes.Add(root);
+                    int visited = 0;
+                    Find(root, parsed.RootElement, [], query, ref visited);
+                    if (root.Nodes.Count == 0) root.Nodes.Add("No matching fields");
+                    else if (visited >= 30000 || root.Nodes.Count >= 250)
+                        root.Nodes.Add("Result limit reached · narrow your search");
+                    root.Expand();
+                }
+            }
+            finally { tree.EndUpdate(); }
+            if (explicitCheck) PutStatus("Valid JSON · no duplicate keys · ready to save a copy.");
+        }
+        catch (Exception ex) when (IsInputError(ex))
+        {
+            tree.Nodes.Clear();
+            SelectEntry(null);
+            PutStatus("Invalid JSON · " + SafeError(ex), true);
+        }
+    }
+
+    private static void RestoreSelection(TreeNode root, string[] address)
+    {
+        var current = root;
+        for (int depth = 0; depth < address.Length; depth++)
+        {
+            current.Expand();
+            var next = current.Nodes.Cast<TreeNode>().FirstOrDefault(n => n.Tag is Entry x
+                && x.Address.Length == depth + 1 && x.Address[depth] == address[depth]);
+            if (next is null) return;
+            current = next;
+        }
+        if (current.TreeView is not null) current.TreeView.SelectedNode = current;
+    }
+
+    private static void Find(TreeNode hits, JsonElement json, string[] address, string query, ref int visited)
+    {
+        if (++visited >= 30000 || hits.Nodes.Count >= 250) return;
+        if (address.Length != 0 && Pointer(address).Contains(query, StringComparison.OrdinalIgnoreCase))
+            hits.Nodes.Add(MakeNode(Pointer(address), new Entry(address, json), false));
+        if (json.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var kv in json.EnumerateObject())
+            {
+                if (visited >= 30000 || hits.Nodes.Count >= 250) break;
+                Find(hits, kv.Value, [..address, kv.Name], query, ref visited);
+            }
+        }
+        if (json.ValueKind == JsonValueKind.Array)
+        {
+            int i = 0;
+            foreach (var child in json.EnumerateArray())
+            {
+                if (visited >= 30000 || hits.Nodes.Count >= 250) break;
+                Find(hits, child, [..address, (i++).ToString(System.Globalization.CultureInfo.InvariantCulture)], query, ref visited);
+            }
+        }
+    }
+
+    private static string Pointer(string[] address) => address.Length == 0 ? "(root)" :
+        "/" + string.Join("/", address.Select(part => part.Replace("~","~0").Replace("/","~1")));
+
+    private static TreeNode MakeNode(string label, Entry element, bool canExpand = true)
+    {
+        string kind = element.Value.ValueKind.ToString().ToLowerInvariant();
+        if (label.Length > 160) label = label[..157] + "…";
+        var n = new TreeNode(label + "  ·  " + kind) { Tag = element };
+        if (canExpand && !JsonEdit.IsScalar(element.Value)) n.Nodes.Add("Loading fields");
+        return n;
+    }
+
+    private static void AddChildren(TreeNode parent, Entry entry)
+    {
+        parent.Nodes.Clear();
+        int i = 0;
+        var address = entry.Address;
+        if (entry.Value.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var p in entry.Value.EnumerateObject())
+            {
+                if (i++ == 250) { parent.Nodes.Add("More fields · search or use raw JSON"); break; }
+                parent.Nodes.Add(MakeNode(p.Name, new Entry([..address,p.Name],p.Value)));
+            }
+        }
+        if (entry.Value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var child in entry.Value.EnumerateArray())
+            {
+                if (i == 250) { parent.Nodes.Add("More items · search or use raw JSON"); break; }
+                string id = (i++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                parent.Nodes.Add(MakeNode("[" + id + "]", new Entry([..address,id],child)));
+            }
+        }
+    }
+
+    private void SelectEntry(Entry? entry)
+    {
+        field.Text = entry is null ? "SELECT A FIELD" : Pointer(entry.Address);
+        bool scalar = entry is not null && JsonEdit.IsScalar(entry.Value);
+        if (scalar)
+        {
+            string token = entry!.Value.GetRawText();
+            if (token.Length <= 32000) value.Text = token;
+            else { scalar = false; value.Text = "Large value · use the raw JSON editor."; }
+        }
+        else value.Text = entry == null ? "" : "Container · expand fields or use raw JSON.";
+        value.ReadOnly = !scalar;
+        apply.Enabled = scalar;
+    }
+
+    private void ApplyField()
+    {
+        var entry = tree.SelectedNode?.Tag as Entry;
+        if (entry is null || !apply.Enabled) return;
+        try
+        {
+            var next = JsonEdit.ReplaceScalar(raw.Text, entry.Address, value.Text);
+            raw.Text = next;
+            edits.Stop();
+            Reindex(false);
+            PutStatus("Changed field · save a copy to keep your edits.");
+        }
+        catch (Exception ex) when (IsInputError(ex)) { PutStatus("Field not updated · " + SafeError(ex), true); }
+    }
+
+    private void PutStatus(string text, bool warn = false)
+    {
+        status.Text = text; status.ForeColor = warn ? Warn : Muted;
+    }
+
+    private static bool IsInputError(Exception ex) =>
+        ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is JsonException || ex is InvalidDataException;
+
+    private static string SafeError(Exception ex) => ex switch
+    {
+        JsonException value => $"Invalid JSON near line {(value.LineNumber ?? 0) + 1}; check the syntax.",
+        System.Text.DecoderFallbackException => "Read failed: invalid UTF-8 data.",
+        UnauthorizedAccessException => "Access denied. Choose a readable file or writable location.",
+        _ => ex.Message
+    };
+
+    private void ToggleMax()
+    {
+        if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
+        else { MaximizedBounds = Screen.FromHandle(Handle).WorkingArea; WindowState = FormWindowState.Maximized; }
+    }
+
+    private void DragTitle()
+    {
+        if (WindowState != FormWindowState.Normal) return;
+        ReleaseCapture();
+        SendMessage(Handle, 0xA1, (nint)2, 0);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg != 0x84 || WindowState != FormWindowState.Normal || m.Result != 1) return;
+        long pos = m.LParam.ToInt64();
+        var mouse = PointToClient(new Point(unchecked((short)pos), unchecked((short)(pos >> 16))));
+        const int edge = 6;
+        bool left = mouse.X < edge, right = mouse.X >= ClientSize.Width - edge;
+        bool top = mouse.Y < edge, bottom = mouse.Y >= ClientSize.Height - edge;
+        m.Result = (nint)(top ? left ? 13 : right ? 14 : 12 : bottom ? left ? 16 : right ? 17 : 15 : left ? 10 : right ? 11 : 1);
+    }
+
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern nint SendMessage(nint handle, uint message, nint wparam, nint lparam);
+
+    internal void Smoke(string fixture)
+    {
+        smoke = true;
+        if (!Visible || !IsHandleCreated || caption.IsDisposed || min.Text == "" || max.Text == "" || quit.Text == "")
+            throw new InvalidOperationException("Native form and custom chrome are not visible.");
+        OpenFile(fixture);
+        var root = tree.Nodes[0];
+        RestoreSelection(root, ["party", "_gold"]);
+        if (value.Text != "42") throw new InvalidOperationException("Field explorer did not select the fixture value.");
+        value.Text = "43";
+        apply.PerformClick();
+        Reindex(true);
+        if (!status.Text.StartsWith("Valid JSON", StringComparison.Ordinal))
+            throw new InvalidOperationException("UI did not validate edited JSON.");
+        byte[] untouched = File.ReadAllBytes(fixture);
+        string folder = Path.Combine(Path.GetTempPath(), "SaveLantern-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string copy = Path.Combine(folder, "file-copy.json");
+            SaveTo(copy);
+            if (!File.ReadAllBytes(fixture).AsSpan().SequenceEqual(untouched))
+                throw new InvalidOperationException("Original source changed.");
+            OpenFile(copy);
+            using var actual = JsonDocument.Parse(raw.Text);
+            if (actual.RootElement.GetProperty("party").GetProperty("_gold").GetInt32() != 43)
+                throw new InvalidOperationException("Reopened file did not retain the edit.");
+        }
+        finally { Directory.Delete(folder, recursive:true); }
+
+        min.PerformClick();
+        if (WindowState != FormWindowState.Minimized) throw new InvalidOperationException("Minimize control failed.");
+        WindowState = FormWindowState.Normal;
+        max.PerformClick();
+        if (WindowState != FormWindowState.Maximized) throw new InvalidOperationException("Maximize control failed.");
+        max.PerformClick();
+        if (WindowState != FormWindowState.Normal) throw new InvalidOperationException("Restore control failed.");
+        quit.PerformClick();
+        if (!IsDisposed && Visible) throw new InvalidOperationException("Close control failed.");
+    }
+}
