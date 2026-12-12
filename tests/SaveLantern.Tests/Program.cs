@@ -101,6 +101,89 @@ var tests = new (string, Action)[]
         using var large = JsonDocument.Parse("[" + string.Join(',', Enumerable.Repeat("{\"health\":1}", 30000)) + "]");
         Eq(6, FieldSuggestions.Scan(large.RootElement).Count);
     }),
+    ("engine-produced MV/MZ fixtures prove only the standard party-gold path", () =>
+    {
+        foreach (var (fixture, extension, expected) in new (byte[], string, SaveFormat)[]
+        {
+            (Encoding.UTF8.GetBytes(Fixture("mv-party.fixture.txt")), ".rpgsave", SaveFormat.RpgMakerMv),
+            (Bytes("mz-party.fixture.b64"), ".rmmzsave", SaveFormat.RpgMakerMzText)
+        })
+        {
+            var save = SaveDocument.Decode(fixture, extension);
+            Eq(expected, save.Format);
+            VerifyGold(42, save.Json);
+            using var raw = JsonDocument.Parse(save.Json);
+            var hints = FieldSuggestions.Scan(raw.RootElement, save.Format);
+            Eq(1, hints.Count(h => h.Kind == FieldHintKind.EngineSchema));
+            Eq("Party gold", hints[0].Category);
+            Eq("party/_gold", string.Join('/', hints[0].Address));
+            Check(hints.Skip(1).All(h => !h.Address.SequenceEqual(hints[0].Address)), "Duplicate hint for proven path");
+            var changed = JsonEdit.ReplaceScalar(save.Json, hints[0].Address, "5000");
+            VerifyGold(5000, SaveDocument.Decode(save.Encode(changed), extension).Json);
+
+            Check(FieldSuggestions.Scan(raw.RootElement, SaveFormat.Json).All(h => h.Kind == FieldHintKind.Heuristic),
+                "Plain JSON must not be called an engine match");
+            using var fraction = JsonDocument.Parse(JsonEdit.ReplaceScalar(save.Json, ["party","_gold"], "42.5"));
+            Check(FieldSuggestions.Scan(fraction.RootElement, save.Format).All(h => h.Kind == FieldHintKind.Heuristic),
+                "A fractional /party/_gold is not a stock party-gold match");
+            using var wrong = JsonDocument.Parse(JsonEdit.ReplaceScalar(save.Json, ["party","@"], "\"FakeParty\""));
+            Check(FieldSuggestions.Scan(wrong.RootElement, save.Format).All(h => h.Kind == FieldHintKind.Heuristic),
+                "A different class tag is not an engine match");
+        }
+        foreach (var amount in new[] {"0", "42", "99999999"})
+            Check(FieldSuggestions.TryParseGoldInput(amount), "A stock amount was rejected");
+        foreach (var amount in new[] {"-1", "100000000", "23.5", "1e2", "\"x\"", "null"})
+            Check(!FieldSuggestions.TryParseGoldInput(amount), "An invalid stock amount was accepted");
+    }),
+    ("backup uses immutable original bytes and refuses existing or opened paths", () =>
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "savelantern-backup-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var original = Bytes("mz-party.fixture.b64");
+            string opened = Path.Combine(dir, "slot.rmmzsave");
+            string backup = Path.Combine(dir, "backup.rmmzsave");
+            string copy = Path.Combine(dir, "copy.rmmzsave");
+            File.WriteAllBytes(opened, original);
+            var doc = SaveDocument.Load(opened);
+            File.WriteAllText(opened, "a game rewrote its save");
+            doc.ExportBackup(backup);
+            Check(File.ReadAllBytes(backup).AsSpan().SequenceEqual(original), "Backup did not use original bytes");
+            ExpectFailure(() => doc.ExportBackup(backup));
+            ExpectFailure(() => doc.ExportBackup(opened));
+            ExpectFailure(() => doc.ExportBackup(Path.ChangeExtension(backup, ".bak")));
+            doc.WriteCopy(copy, JsonEdit.ReplaceScalar(doc.Json, ["party","_gold"], "12345"));
+            Eq("a game rewrote its save", File.ReadAllText(opened));
+            VerifyGold(42, SaveDocument.Load(backup).Json);
+            VerifyGold(12345, SaveDocument.Load(copy).Json);
+
+            File.Delete(opened);
+            ExpectFailure(() => doc.ExportBackup(opened)); // The opened path remains distinct even when absent.
+            byte[] mutable = (byte[])original.Clone();
+            var decoded = SaveDocument.Decode(mutable, ".rmmzsave");
+            mutable.AsSpan().Clear();
+            string other = Path.Combine(dir, "defensive-clone.rmmzsave");
+            decoded.ExportBackup(other);
+            Check(File.ReadAllBytes(other).AsSpan().SequenceEqual(original), "Caller mutation changed opening snapshot");
+            Eq(3, Directory.GetFiles(dir).Length);
+        }
+        finally { Directory.Delete(dir, true); }
+    }),
+    ("bom-marked UTF-16 JSON preserves original byte order on edited copy", () =>
+    {
+        foreach (bool bigEndian in new[] { false, true })
+        {
+            var encoding = new UnicodeEncoding(bigEndian, true, true);
+            byte[] bytes = [..encoding.GetPreamble(), ..encoding.GetBytes(demo)];
+            var doc = SaveDocument.Decode(bytes, ".dat");
+            Eq(bigEndian ? SaveFormat.JsonUtf16Be : SaveFormat.JsonUtf16Le, doc.Format);
+            Eq(demo, doc.Json);
+            var after = doc.Encode(JsonEdit.ReplaceScalar(doc.Json, ["party","_gold"], "900"));
+            Check(after.AsSpan().StartsWith(encoding.Preamble), "Edited UTF-16 lost BOM or endian");
+            VerifyGold(900, SaveDocument.Decode(after, ".dat").Json);
+        }
+    }),
     ("nested edit holds exact adjacent numbers including exponent", () =>
     {
         var text = JsonEdit.ReplaceScalar(demo,["switches","_data","0"],"false");

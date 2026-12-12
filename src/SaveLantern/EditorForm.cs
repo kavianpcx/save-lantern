@@ -17,17 +17,20 @@ internal sealed class EditorForm : Form
     private readonly ComboBox suggestions = new();
     private readonly Label hintLabel = new();
     private readonly Label caption = new(), status = new(), field = new();
-    private readonly Button open, save, apply, min, max, quit;
+    private readonly Button open, save, backup, detect, apply, min, max, quit;
     private readonly System.Windows.Forms.Timer edits = new() { Interval = 500 };
     private SaveDocument? previous;
     private JsonDocument? indexed;
     private string? source;
     private bool changing, dirty, smoke, buildingHints;
     private Entry? activeField;
+    private FieldHintKind activeHint;
+    private string? smokeBackupTarget;
     private sealed record Entry(string[] Address, JsonElement Value);
-    private sealed record Suggestion(string Category, Entry Item)
+    private sealed record Suggestion(FieldHint Hint)
     {
-        public override string ToString() => Category + "  ·  " + Pointer(Item.Address);
+        public override string ToString() => (Hint.Kind == FieldHintKind.EngineSchema ? "Engine match" : "Likely")
+            + " · " + Hint.Category + " · " + Pointer(Hint.Address);
     }
 
     public EditorForm()
@@ -39,7 +42,7 @@ internal sealed class EditorForm : Form
         BackColor = Base;
         ForeColor = Ink;
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(730, 540);
+        MinimumSize = new Size(760, 540);
         Size = new Size(1140, 760);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -76,13 +79,18 @@ internal sealed class EditorForm : Form
         open = Button("Open file", "Open save file", true);
         var check = Button("Validate", "Validate JSON and refresh tree");
         save = Button("Save copy", "Save an edited copy");
+        backup = Button("Export backup", "Export exact bytes from the opened source");
+        detect = Button("Detect fields", "Detect known and likely save fields");
         open.Click += (_, _) => OpenPicker();
         check.Click += (_, _) => Reindex(true);
         save.Click += (_, _) => SavePicker();
-        actions.Controls.Add(open); actions.Controls.Add(check); actions.Controls.Add(save);
+        backup.Click += (_, _) => BackupPicker();
+        detect.Click += (_, _) => DetectFields();
+        actions.Controls.Add(open); actions.Controls.Add(detect); actions.Controls.Add(check);
+        actions.Controls.Add(backup); actions.Controls.Add(save);
         caption = TextLine("No save loaded", Accent, 9, true);
         bar.Controls.Add(caption, 0, 1);
-        bar.Controls.Add(TextLine("Open or drop a file. Save Copy keeps your original unchanged.", Muted),0,2);
+        bar.Controls.Add(TextLine("Detect fields to find likely values. Export backup to keep the exact original.", Muted),0,2);
 
         var work = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Base, Margin = Padding.Empty, ColumnCount = 2,
             Padding = new Padding(18, 14, 18, 10) };
@@ -102,7 +110,8 @@ internal sealed class EditorForm : Form
         finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.None;
         finder.TextChanged += (_, _) => { edits.Stop(); if (previous != null) edits.Start(); };
         left.Controls.Add(FocusFrame(finder, new Padding(0,1,0,5), new Padding(6,4,6,2)),0,1);
-        hintLabel.Text = "Likely fields · review before editing";
+        hintLabel.Text = "Detected fields · review before editing";
+        hintLabel.AutoEllipsis = true;
         hintLabel.Dock = DockStyle.Fill;
         hintLabel.Margin = Padding.Empty;
         hintLabel.ForeColor = Muted;
@@ -110,7 +119,7 @@ internal sealed class EditorForm : Form
         left.Controls.Add(hintLabel, 0, 2);
         suggestions.Dock = DockStyle.Fill;
         suggestions.Margin = new Padding(0, 0, 0, 5);
-        suggestions.AccessibleName = "Likely fields";
+        suggestions.AccessibleName = "Detected fields";
         suggestions.DropDownStyle = ComboBoxStyle.DropDownList;
         suggestions.FlatStyle = FlatStyle.Flat;
         suggestions.BackColor = Inset;
@@ -126,7 +135,7 @@ internal sealed class EditorForm : Form
             using var shade = new SolidBrush(fill);
             e.Graphics.FillRectangle(shade, e.Bounds);
             var bounds = Rectangle.Inflate(e.Bounds, -5, 0);
-            string label = suggestions.GetItemText(suggestions.Items[e.Index]);
+            string label = suggestions.GetItemText(suggestions.Items[e.Index]) ?? "";
             TextRenderer.DrawText(e.Graphics, label, suggestions.Font, bounds,
                 suggestions.Enabled ? Ink : Muted, TextFormatFlags.NoPrefix |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
@@ -135,7 +144,7 @@ internal sealed class EditorForm : Form
         };
         suggestions.MaxDropDownItems = 12;
         suggestions.Enabled = false;
-        suggestions.Items.Add("No save loaded");
+        suggestions.Items.Add("Open a save to detect fields");
         suggestions.SelectedIndex = 0;
         suggestions.SelectedIndexChanged += (_, _) => { if (!buildingHints && suggestions.SelectedItem is Suggestion match) SelectSuggestion(match); };
         left.Controls.Add(suggestions, 0, 3);
@@ -189,14 +198,14 @@ internal sealed class EditorForm : Form
         raw.ReadOnly = true;
         raw.MaxLength = SaveDocument.Limit;
         raw.Text = "Open a compatible offline save to start.\n\n"
-            + "Supported: UTF-8 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.\n"
+            + "Supported: UTF-8/BOM-marked UTF-16 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.\n"
             + "Game-specific encrypted or binary saves are not supported.";
         raw.TextChanged += (_, _) =>
         {
             if (changing || previous is null) return;
             dirty = true;
             SelectEntry(null);
-            suggestions.Enabled = false;
+            ResetHints("Press Detect fields to rescan");
             PutStatus("Edited · Validate JSON or save a copy.");
             edits.Stop(); edits.Start();
         };
@@ -208,6 +217,8 @@ internal sealed class EditorForm : Form
         status.AccessibleName = "Status";
         root.Controls.Add(status,0,3);
         save.Enabled = false;
+        backup.Enabled = false;
+        detect.Enabled = false;
         SelectEntry(null);
         WireDrops(this);
         KeyDown += (_, e) =>
@@ -382,7 +393,11 @@ internal sealed class EditorForm : Form
     {
         if (dirty && !smoke && !DiscardChanges()) return;
         try { OpenFile(path); }
-        catch (Exception ex) when (IsInputError(ex)) { PutStatus("Open failed · " + SafeError(ex), true); }
+        catch (Exception ex) when (IsInputError(ex))
+        {
+            string retained = previous is null ? "No save open." : "Still editing " + Path.GetFileName(source) + ".";
+            PutStatus("Not opened or edited · " + Path.GetFileName(path) + " · " + retained + " " + SafeError(ex), true);
+        }
     }
 
     private void OpenFile(string path)
@@ -402,26 +417,59 @@ internal sealed class EditorForm : Form
         save.FlatAppearance.BorderSize = 0;
         save.FlatAppearance.MouseOverBackColor = Color.FromArgb(209, 234, 98);
         save.Enabled = true;
+        backup.Enabled = true;
+        detect.Enabled = true;
+        ResetHints("Press Detect fields to scan");
         Reindex(false);
         PutStatus("Opened · " + SaveDocument.Describe(loaded.Format));
+    }
+
+    private SaveFileDialog DestinationPicker(string title, string suffix)
+    {
+        var document = previous ?? throw new InvalidOperationException("No save is open.");
+        string name = source ?? throw new InvalidOperationException("No source path.");
+        return new SaveFileDialog
+        {
+            Title = title,
+            InitialDirectory = Path.GetDirectoryName(name),
+            FileName = Path.GetFileNameWithoutExtension(name) + suffix + document.Extension,
+            Filter = document.Extension.Length == 0 ? "Same save format|*.*" : "Same save format|*" + document.Extension,
+            DefaultExt = document.Extension.TrimStart('.'),
+            AddExtension = document.Extension.Length != 0,
+            OverwritePrompt = false
+        };
     }
 
     private void SavePicker()
     {
         if (previous is null || source is null) return;
-        using var picker = new SaveFileDialog
-        {
-            Title = "Save a new copy (original is preserved)",
-            InitialDirectory = Path.GetDirectoryName(source),
-            FileName = Path.GetFileNameWithoutExtension(source) + "-edited" + previous.Extension,
-            Filter = previous.Extension.Length == 0 ? "Same save format|*.*" : "Same save format|*" + previous.Extension,
-            DefaultExt = previous.Extension.TrimStart('.'),
-            AddExtension = previous.Extension.Length != 0,
-            OverwritePrompt = false
-        };
+        using var picker = DestinationPicker("Save a new edited copy (original is preserved)", "-edited");
         if (picker.ShowDialog(this) != DialogResult.OK) return;
         try { SaveTo(picker.FileName); }
         catch (Exception ex) when (IsInputError(ex)) { PutStatus("Save failed · " + SafeError(ex), true); }
+    }
+
+    private void BackupPicker()
+    {
+        if (previous is null || source is null) return;
+        try
+        {
+            if (smoke && smokeBackupTarget is string file)
+            {
+                BackupTo(file);
+                return;
+            }
+            using var picker = DestinationPicker("Export the exact original bytes from when the file was opened", "-original-backup");
+            if (picker.ShowDialog(this) == DialogResult.OK) BackupTo(picker.FileName);
+        }
+        catch (Exception ex) when (IsInputError(ex)) { PutStatus("Backup failed · " + SafeError(ex), true); }
+    }
+
+    private void BackupTo(string path)
+    {
+        if (previous is null) throw new InvalidOperationException("No save is open.");
+        previous.ExportBackup(path);
+        PutStatus("Exported original backup · " + Path.GetFileName(path) + " · " + Path.GetFileName(source));
     }
 
     private void SaveTo(string path)
@@ -432,10 +480,9 @@ internal sealed class EditorForm : Form
         PutStatus("Saved copy · " + Path.GetFileName(path) + " · original unchanged");
     }
 
-    private void Reindex(bool explicitCheck)
+    private bool Reindex(bool explicitCheck)
     {
-        if (previous is null) return;
-        if (changing) return;
+        if (previous is null || changing) return false;
         var selection = (activeField ?? tree.SelectedNode?.Tag as Entry)?.Address;
         try
         {
@@ -448,7 +495,6 @@ internal sealed class EditorForm : Form
                 indexed?.Dispose();
                 indexed = parsed;
                 SelectEntry(null);
-                RefreshHints(parsed.RootElement);
                 string query = finder.Text.Trim();
                 if (query == "")
                 {
@@ -471,13 +517,15 @@ internal sealed class EditorForm : Form
             }
             finally { tree.EndUpdate(); }
             if (explicitCheck) PutStatus("Valid JSON · no duplicate keys · ready to save a copy.");
+            return true;
         }
         catch (Exception ex) when (IsInputError(ex))
         {
             tree.Nodes.Clear();
             SelectEntry(null);
-            RefreshHints(null);
+            ResetHints("Fix JSON before detecting fields");
             PutStatus("Invalid JSON · " + SafeError(ex), true);
+            return false;
         }
     }
 
@@ -498,27 +546,40 @@ internal sealed class EditorForm : Form
         return true;
     }
 
-    private void RefreshHints(JsonElement? root)
+    private void ResetHints(string message)
     {
+        if (!suggestions.Enabled && suggestions.Items.Count == 1 && Equals(suggestions.Items[0], message)) return;
+        buildingHints = true;
+        try
+        {
+            suggestions.Items.Clear();
+            suggestions.Items.Add(message);
+            suggestions.SelectedIndex = 0;
+            suggestions.Enabled = false;
+        }
+        finally { buildingHints = false; }
+    }
+
+    private void DetectFields()
+    {
+        edits.Stop();
+        if (!Reindex(false) || indexed is null || previous is null) return;
+        var hits = FieldSuggestions.Scan(indexed.RootElement, previous.Format);
         buildingHints = true;
         try
         {
             suggestions.BeginUpdate();
             suggestions.Items.Clear();
-            if (root is JsonElement json)
-            {
-                foreach (var hit in FieldSuggestions.Scan(json))
-                {
-                    if (Resolve(json, hit.Address) is JsonElement value)
-                        suggestions.Items.Add(new Suggestion(hit.Category, new Entry(hit.Address, value)));
-                }
-            }
-            int count = suggestions.Items.Count;
-            suggestions.Items.Insert(0, count switch { 0 => "No likely fields", 1 => "Choose a likely field", _ => $"Choose from {count} likely fields" });
+            suggestions.Items.Add(hits.Count == 0 ? "Nothing matched · use the field tree" : $"Choose from {hits.Count} detected fields");
+            foreach (var hit in hits) suggestions.Items.Add(new Suggestion(hit));
             suggestions.SelectedIndex = 0;
-            suggestions.Enabled = count > 0;
+            suggestions.Enabled = hits.Count > 0;
         }
         finally { suggestions.EndUpdate(); buildingHints = false; }
+        if (hits.Count > 0 && hits[0].Kind == FieldHintKind.EngineSchema)
+            suggestions.SelectedIndex = 1;
+        else
+            PutStatus(hits.Count > 0 ? "Likely fields found · check each meaning before editing." : "No known or likely value found · use the field tree or raw JSON.");
     }
 
     private static JsonElement? Resolve(JsonElement value, string[] path)
@@ -537,7 +598,7 @@ internal sealed class EditorForm : Form
     private void SelectSuggestion(Suggestion hint)
     {
         if (!suggestions.Enabled || indexed == null) return;
-        var address = hint.Item.Address;
+        var address = hint.Hint.Address;
         if (finder.Text.Length > 0)
         {
             finder.Clear();
@@ -548,7 +609,10 @@ internal sealed class EditorForm : Form
         if (tree.Nodes.Count == 0 || !RestoreSelection(tree.Nodes[0], address))
             tree.SelectedNode = null; // A hit past a branch's display limit can still be edited.
         SelectEntry(new Entry(address, current));
-        PutStatus("Likely " + hint.Category.ToLowerInvariant() + " field · check its meaning before editing.");
+        activeHint = hint.Hint.Kind;
+        PutStatus(activeHint == FieldHintKind.EngineSchema
+            ? "Engine match · RPG Maker party gold. Edit the amount, then Apply field."
+            : "Likely " + hint.Hint.Category.ToLowerInvariant() + " field · check its meaning before editing.");
     }
 
     private static void Find(TreeNode hits, JsonElement json, string[] address, string query, ref int visited)
@@ -637,6 +701,7 @@ internal sealed class EditorForm : Form
     private void SelectEntry(Entry? entry)
     {
         activeField = entry;
+        activeHint = FieldHintKind.Heuristic;
         field.Text = entry is null ? "Select a field" : Pointer(entry.Address);
         bool scalar = entry is not null && JsonEdit.IsScalar(entry.Value);
         if (scalar)
@@ -656,6 +721,11 @@ internal sealed class EditorForm : Form
         if (entry is null || !apply.Enabled) return;
         try
         {
+            if (activeHint == FieldHintKind.EngineSchema && !FieldSuggestions.TryParseGoldInput(value.Text))
+            {
+                PutStatus("Party gold needs a whole number from 0 to 99,999,999.", true);
+                return;
+            }
             var next = JsonEdit.ReplaceScalar(raw.Text, entry.Address, value.Text);
             raw.Text = next;
             edits.Stop();
@@ -676,7 +746,7 @@ internal sealed class EditorForm : Form
     private static string SafeError(Exception ex) => ex switch
     {
         JsonException value => $"Invalid JSON near line {(value.LineNumber ?? 0) + 1}; check the syntax.",
-        System.Text.DecoderFallbackException => "Read failed: invalid UTF-8 data.",
+        System.Text.DecoderFallbackException => "Read failed: invalid Unicode data.",
         UnauthorizedAccessException => "Access denied. Choose a readable file or writable location.",
         _ => ex.Message
     };
@@ -726,8 +796,12 @@ internal sealed class EditorForm : Form
         if (cue.Effect != DragDropEffects.Copy)
             throw new InvalidOperationException("The raw editor rejected a single local file.");
         complete.Invoke(raw, [cue]);
-        if (suggestions.Items.Count < 2 || suggestions.Items[1] is not Suggestion detected || detected.Category != "Currency")
-            throw new InvalidOperationException("The dropped fixture did not produce a likely currency field.");
+        if (!detect.Enabled || !backup.Enabled || suggestions.Enabled || suggestions.Items.Count != 1)
+            throw new InvalidOperationException("Detection must wait for an explicit click.");
+        detect.PerformClick();
+        if (suggestions.Items.Count < 2 || suggestions.Items[1] is not Suggestion detected
+            || detected.Hint.Category != "Currency" || detected.Hint.Kind != FieldHintKind.Heuristic)
+            throw new InvalidOperationException("The generic dropped fixture did not produce only a likely currency field.");
         suggestions.SelectedIndex = 1;
         if (value.Text != "42") throw new InvalidOperationException("The suggested field did not select the fixture value.");
         value.Text = "43";
@@ -742,7 +816,7 @@ internal sealed class EditorForm : Form
         var normal = Size;
         Size = MinimumSize;
         PerformLayout();
-        if (open.Top != save.Top || open.Parent == null || save.Right > open.Parent.ClientSize.Width)
+        if (open.Top != save.Top || detect.Top != save.Top || backup.Top != save.Top || open.Parent == null || save.Right > open.Parent.ClientSize.Width)
             throw new InvalidOperationException("Primary actions overflow the compact window.");
         Size = normal;
         PerformLayout();
@@ -767,6 +841,47 @@ internal sealed class EditorForm : Form
                 throw new InvalidOperationException("Reopened file did not retain the edit.");
         }
         finally { Directory.Delete(folder, recursive:true); }
+
+        var engineFixture = Path.Combine(Path.GetDirectoryName(fixture)!, "mv-party.fixture.txt");
+        string engineFolder = Path.Combine(Path.GetTempPath(), "SaveLantern-engine-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(engineFolder);
+        try
+        {
+            string slot = Path.Combine(engineFolder, "slot.rpgsave");
+            string engineBackup = Path.Combine(engineFolder, "snapshot.rpgsave");
+            string engineCopy = Path.Combine(engineFolder, "edited.rpgsave");
+            byte[] baseline = File.ReadAllBytes(engineFixture);
+            File.WriteAllBytes(slot, baseline);
+            OpenFile(slot);
+            if (suggestions.Enabled) throw new InvalidOperationException("An engine file triggered an automatic scan.");
+            File.WriteAllText(slot, "Source changed after opening");
+            TryOpenFile(slot);
+            if (!status.Text.Contains("Still editing slot.rpgsave", StringComparison.Ordinal))
+                throw new InvalidOperationException("Unsupported input did not clearly identify the retained save.");
+            detect.PerformClick();
+            if (suggestions.Items.Count < 2 || suggestions.Items[1] is not Suggestion hit ||
+                hit.Hint.Kind != FieldHintKind.EngineSchema || value.Text != "42" ||
+                field.Text != "/party/_gold")
+                throw new InvalidOperationException("Known party gold was not found or selected.");
+            value.Text = "\"invalid\"";
+            apply.PerformClick();
+            if (!status.Text.StartsWith("Party gold needs", StringComparison.Ordinal))
+                throw new InvalidOperationException("Known party gold accepted a non-number.");
+            value.Text = "1500";
+            apply.PerformClick();
+            smokeBackupTarget = engineBackup;
+            backup.PerformClick();
+            smokeBackupTarget = null;
+            if (!File.ReadAllBytes(engineBackup).AsSpan().SequenceEqual(baseline) ||
+                File.ReadAllText(slot) != "Source changed after opening")
+                throw new InvalidOperationException("Export Backup did not preserve the exact opening bytes separately.");
+            SaveTo(engineCopy);
+            OpenFile(engineCopy);
+            using var output = JsonDocument.Parse(raw.Text);
+            if (output.RootElement.GetProperty("party").GetProperty("_gold").GetInt32() != 1500)
+                throw new InvalidOperationException("The gold edit did not survive re-opening the edited copy.");
+        }
+        finally { Directory.Delete(engineFolder, recursive:true); }
 
         min.PerformClick();
         if (WindowState != FormWindowState.Minimized) throw new InvalidOperationException("Minimize control failed.");

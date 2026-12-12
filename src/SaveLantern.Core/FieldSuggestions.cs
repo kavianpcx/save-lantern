@@ -3,8 +3,10 @@ using System.Text.Json;
 
 namespace SaveLantern.Core;
 
-// Hints are conservative offline guesses, never edits or facts about a game.
-public sealed record FieldHint(string Category, string[] Address);
+// Even a matching engine schema is not proof of game authenticity or mod compatibility.
+public enum FieldHintKind { Heuristic, EngineSchema }
+
+public sealed record FieldHint(string Category, string[] Address, FieldHintKind Kind = FieldHintKind.Heuristic);
 
 public static class FieldSuggestions
 {
@@ -27,13 +29,17 @@ public static class FieldSuggestions
     };
     private static readonly string[] CategoryOrder = ["Currency", "Health", "Mana", "Experience", "Level", "Stamina", "Stats", "Inventory"];
 
-    public static IReadOnlyList<FieldHint> Scan(JsonElement root)
+    public static IReadOnlyList<FieldHint> Scan(JsonElement root, SaveFormat? format = null)
     {
+        bool knownGold = MatchesRpgMakerPartyGold(root, format);
         var groups = CategoryOrder.ToDictionary(category => category, _ => new List<FieldHint>());
         var path = new List<string>();
         int visited = 0;
         Visit(root, "");
-        return CategoryOrder.SelectMany(name => groups[name]).ToArray();
+        var guesses = CategoryOrder.SelectMany(name => groups[name]);
+        return knownGold
+            ? [new FieldHint("Party gold", ["party", "_gold"], FieldHintKind.EngineSchema), .. guesses]
+            : guesses.ToArray();
 
         void Visit(JsonElement value, string mapCategory)
         {
@@ -41,6 +47,7 @@ public static class FieldSuggestions
             if (value.ValueKind == JsonValueKind.Number && path.Count > 0)
             {
                 string key = path[^1];
+                if (knownGold && path.Count == 2 && path[0] == "party" && key == "_gold") return;
                 var normalized = Normalize(key);
                 string? category = Categories.GetValueOrDefault(normalized);
                 if (category is null && mapCategory.Length > 0 && key.Length <= 10
@@ -81,6 +88,34 @@ public static class FieldSuggestions
             }
         }
     }
+
+    public static bool TryParseGoldInput(string text) =>
+        long.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long amount)
+        && amount <= 99_999_999;
+
+    private static bool MatchesRpgMakerPartyGold(JsonElement root, SaveFormat? format)
+    {
+        if (format is not (SaveFormat.RpgMakerMv or SaveFormat.RpgMakerMzText) || root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("party", out var party) || !HasClass(party, "Game_Party")
+            || !root.TryGetProperty("system", out var system) || !HasClass(system, "Game_System")
+            || !party.TryGetProperty("_gold", out var gold) || gold.ValueKind != JsonValueKind.Number
+            || !gold.TryGetInt64(out long amount) || amount < 0
+            || !party.TryGetProperty("_actors", out var actors)
+            || !IsObject(party, "_items") || !IsObject(party, "_weapons") || !IsObject(party, "_armors"))
+            return false;
+
+        // Some MV JsonEx versions wrap arrays with @a/@c. MZ leaves them as arrays.
+        return actors.ValueKind == JsonValueKind.Array ||
+            format == SaveFormat.RpgMakerMv && actors.ValueKind == JsonValueKind.Object
+                && actors.TryGetProperty("@a", out var members) && members.ValueKind == JsonValueKind.Array;
+    }
+
+    private static bool HasClass(JsonElement value, string expected) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty("@", out var tag)
+            && tag.ValueKind == JsonValueKind.String && tag.ValueEquals(expected);
+
+    private static bool IsObject(JsonElement value, string key) =>
+        value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.Object;
 
     private static string Normalize(string key)
     {

@@ -4,12 +4,30 @@ using System.Text.Json;
 
 namespace SaveLantern.Core;
 
-public enum SaveFormat { Json, GzipJson, RpgMakerMzText, RpgMakerMzBinary, RpgMakerMv }
+public enum SaveFormat { Json, GzipJson, RpgMakerMzText, RpgMakerMzBinary, RpgMakerMv, JsonUtf16Le, JsonUtf16Be }
 
-public sealed record SaveDocument(SaveFormat Format, string Json, string Extension, bool HadBom)
+public sealed class SaveDocument
 {
+    private readonly byte[] openingBytes;
+    private readonly string? originalPath;
+    public SaveFormat Format { get; }
+    public string Json { get; }
+    public string Extension { get; }
+    public bool HadBom { get; }
+
+    private SaveDocument(SaveFormat format, string json, string extension, bool hadBom, byte[] openingBytes, string? originalPath)
+    {
+        Format = format;
+        Json = json;
+        Extension = extension;
+        HadBom = hadBom;
+        this.openingBytes = openingBytes;
+        this.originalPath = originalPath;
+    }
     public const int Limit = 8 * 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly UnicodeEncoding Utf16Le = new(false, true, true);
+    private static readonly UnicodeEncoding Utf16Be = new(true, true, true);
     private static readonly byte[] Bom = [0xef, 0xbb, 0xbf];
     private static readonly JsonDocumentOptions Options = new() { MaxDepth = 128 };
     private static readonly uint[] CrcTable = BuildCrcTable();
@@ -17,6 +35,8 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
     public static string Describe(SaveFormat fmt) => fmt switch
     {
         SaveFormat.Json => "Plain JSON",
+        SaveFormat.JsonUtf16Le => "Plain JSON · UTF-16 LE",
+        SaveFormat.JsonUtf16Be => "Plain JSON · UTF-16 BE",
         SaveFormat.GzipJson => "GZip · JSON",
         SaveFormat.RpgMakerMzText => "RPG Maker MZ · UTF-8 byte string",
         SaveFormat.RpgMakerMzBinary => "RPG Maker MZ · binary zlib",
@@ -26,22 +46,40 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
 
     public static SaveDocument Load(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        string full = Path.GetFullPath(path);
+        using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
         var original = ReadBounded(stream, "Save file");
-        return Decode(original, Path.GetExtension(path));
+        return DecodeOwned(original, Path.GetExtension(full), full);
     }
 
     public static SaveDocument Decode(byte[] bytes, string extension)
     {
+        CheckLength(bytes);
+        return DecodeOwned((byte[])bytes.Clone(), extension);
+    }
+
+    private static void CheckLength(byte[] bytes)
+    {
         if (bytes.Length == 0 || bytes.Length > Limit)
             throw new InvalidDataException("Save file is empty or exceeds 8 MiB.");
+    }
+
+    private static SaveDocument DecodeOwned(byte[] bytes, string extension, string? originalPath = null)
+    {
+        CheckLength(bytes);
         bool hadBom = bytes.AsSpan().StartsWith(Bom);
         var body = bytes.AsSpan(hadBom ? Bom.Length : 0);
         SaveDocument Checked(SaveFormat format, string json, bool bom)
         {
             Validate(json);
-            return new SaveDocument(format, json, extension, bom);
+            return new SaveDocument(format, json, extension, bom, bytes, originalPath);
         }
+
+        // A BOM marks UTF-16 explicitly; never guess across arbitrary binary data.
+        if (bytes.AsSpan().StartsWith(Utf16Le.Preamble))
+            return Checked(SaveFormat.JsonUtf16Le, Utf16Le.GetString(bytes.AsSpan(2)), true);
+        if (bytes.AsSpan().StartsWith(Utf16Be.Preamble))
+            return Checked(SaveFormat.JsonUtf16Be, Utf16Be.GetString(bytes.AsSpan(2)), true);
 
         // These are static codecs only. Never let a filename invoke an object deserializer.
         if (bytes.Length >= 3 && bytes[0] == 0x1f && bytes[1] == 0x8b)
@@ -86,7 +124,7 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
                     throw new InvalidDataException("This is not a valid or supported RPG Maker MV save.", ex);
             }
         }
-        throw new InvalidDataException("Unrecognized save data. Supports UTF-8 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.");
+        throw new InvalidDataException("Unrecognized save data. Supports UTF-8 or BOM-marked UTF-16 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.");
     }
 
     private static ReadOnlySpan<char> TrimJsonWhitespace(ReadOnlySpan<char> text)
@@ -118,6 +156,12 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
             case SaveFormat.Json:
                 packed = payload;
                 break;
+            case SaveFormat.JsonUtf16Le:
+                packed = [.. Utf16Le.GetPreamble(), .. Utf16Le.GetBytes(edited)];
+                break;
+            case SaveFormat.JsonUtf16Be:
+                packed = [.. Utf16Be.GetPreamble(), .. Utf16Be.GetBytes(edited)];
+                break;
             case SaveFormat.GzipJson:
                 using (var output = new MemoryStream())
                 {
@@ -146,7 +190,7 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
             default:
                 throw new InvalidOperationException("Unknown save format.");
         }
-        if (HadBom && Format is not (SaveFormat.RpgMakerMzBinary or SaveFormat.GzipJson))
+        if (HadBom && Format is (SaveFormat.Json or SaveFormat.RpgMakerMv or SaveFormat.RpgMakerMzText))
             packed = [.. Bom, .. packed];
         if (packed.Length > Limit)
             throw new InvalidDataException("Encoded save exceeds 8 MiB.");
@@ -155,12 +199,32 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
 
     public void WriteCopy(string path, string edited)
     {
-        if (!string.Equals(Path.GetExtension(path), Extension, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException(Extension.Length == 0 ? "Keep the original file without an extension." : "Keep the original file extension (" + Extension + ").");
-        if (File.Exists(path) || Directory.Exists(path))
-            throw new IOException("That path already exists. Choose a new filename; Save Copy never overwrites.");
-        var bytes = Encode(edited);
+        var full = CheckDestination(path);
+        WriteNew(full, Encode(edited));
+    }
+
+    // Always use the bytes actually opened, even if the source was changed or removed later.
+    public void ExportBackup(string path)
+    {
+        var full = CheckDestination(path);
+        WriteNew(full, openingBytes);
+    }
+
+    private string CheckDestination(string path)
+    {
         var full = Path.GetFullPath(path);
+        if (!string.Equals(Path.GetExtension(full), Extension, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(Extension.Length == 0 ? "Keep the original file without an extension." : "Keep the original file extension (" + Extension + ").");
+        if (originalPath is not null && string.Equals(full, originalPath,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new IOException("Choose a different path from the opened source.");
+        if (File.Exists(full) || Directory.Exists(full))
+            throw new IOException("That path already exists. Choose a new filename; Save Lantern never overwrites.");
+        return full;
+    }
+
+    private static void WriteNew(string full, byte[] bytes)
+    {
         string temp = Path.Combine(Path.GetDirectoryName(full)!, ".savelantern-" + Guid.NewGuid().ToString("N") + ".tmp");
         bool created = false;
         try
