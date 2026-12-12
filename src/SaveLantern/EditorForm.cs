@@ -15,7 +15,7 @@ internal sealed class EditorForm : Form
     private readonly TreeView tree = new();
     private readonly TextBox finder = new();
     private readonly Label caption = new(), status = new(), field = new();
-    private readonly Button save, apply, min, max, quit;
+    private readonly Button open, save, apply, min, max, quit;
     private readonly System.Windows.Forms.Timer edits = new() { Interval = 500 };
     private SaveDocument? previous;
     private JsonDocument? indexed;
@@ -32,7 +32,7 @@ internal sealed class EditorForm : Form
         BackColor = Base;
         ForeColor = Ink;
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(840, 620);
+        MinimumSize = new Size(730, 540);
         Size = new Size(1140, 760);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -40,42 +40,42 @@ internal sealed class EditorForm : Form
         AllowDrop = true;
         Padding = new Padding(1);
 
-        var root = VStack(Base, -45, -112, -1, -28);
+        var root = VStack(Base, -42, -94, -1, -28);
         Controls.Add(root);
         var title = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Inset, ColumnCount = 4, Margin = Padding.Empty };
         title.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         for (int i = 0; i < 3; i++) title.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 49));
         root.Controls.Add(title, 0, 0);
-        var brand = TextLine("◆   SAVE LANTERN    ·    Offline save editor", Ink, 11, true);
+        var brand = TextLine("◆   Save Lantern", Ink, 11, true);
         brand.Padding = new Padding(16, 0, 0, 0);
         title.Controls.Add(brand, 0, 0);
         brand.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Clicks == 1) DragTitle(); };
         brand.DoubleClick += (_, _) => ToggleMax();
-        min = Button("—", "Minimize", false, Inset, chrome: true);
-        max = Button("□", "Maximize or restore", false, Inset, chrome: true);
-        quit = Button("×", "Close", false, Inset, chrome: true, isClose: true);
+        min = WindowButton("Minimize", WindowGlyph.Minimize);
+        max = WindowButton("Maximize or restore", WindowGlyph.Maximize);
+        quit = WindowButton("Close", WindowGlyph.Close);
         min.Click += (_, _) => WindowState = FormWindowState.Minimized;
         max.Click += (_, _) => ToggleMax();
         quit.Click += (_, _) => Close();
         title.Controls.Add(min,1,0); title.Controls.Add(max,2,0); title.Controls.Add(quit,3,0);
-        Resize += (_, _) => max.Text = WindowState == FormWindowState.Maximized ? "❐" : "□";
+        Resize += (_, _) => max.Invalidate();
 
         var header = new Panel { Dock = DockStyle.Fill, BackColor = PanelBackground, Margin = Padding.Empty, Padding = new Padding(18, 10, 18, 10) };
         root.Controls.Add(header, 0, 1);
-        var bar = VStack(PanelBackground, -36, -22, -30);
+        var bar = VStack(PanelBackground, -35, -20, -19);
         header.Controls.Add(bar);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false };
         bar.Controls.Add(actions, 0, 0);
-        var open = Button("Open file", "Open save file", true);
-        var check = Button("Validate JSON", "Validate JSON and refresh tree");
+        open = Button("Open file", "Open save file", true);
+        var check = Button("Validate", "Validate JSON and refresh tree");
         save = Button("Save copy", "Save an edited copy");
         open.Click += (_, _) => OpenPicker();
         check.Click += (_, _) => Reindex(true);
         save.Click += (_, _) => SavePicker();
         actions.Controls.Add(open); actions.Controls.Add(check); actions.Controls.Add(save);
-        caption = TextLine("NO SAVE LOADED    ·    Open or drop a supported file", Accent, 9, true);
+        caption = TextLine("No save loaded", Accent, 9, true);
         bar.Controls.Add(caption, 0, 1);
-        bar.Controls.Add(TextLine("Edit a selected value or the raw JSON. Save Copy never changes the original file.", Muted),0,2);
+        bar.Controls.Add(TextLine("Open or drop a file. Save Copy keeps your original unchanged.", Muted),0,2);
 
         var work = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Base, Margin = Padding.Empty, ColumnCount = 2,
             Padding = new Padding(18, 14, 18, 10) };
@@ -86,7 +86,7 @@ internal sealed class EditorForm : Form
         left.Padding = new Padding(10,6,10,8);
         left.Margin = new Padding(0,0,9,0);
         work.Controls.Add(left,0,0);
-        left.Controls.Add(TextLine("FIELD EXPLORER", Muted, 9, true),0,0);
+        left.Controls.Add(TextLine("Fields", Muted, 9, true),0,0);
         finder.Dock = DockStyle.Fill;
         finder.Margin = new Padding(0,1,0,5);
         finder.PlaceholderText = "Find a key or JSON pointer";
@@ -110,7 +110,7 @@ internal sealed class EditorForm : Form
         var body = VStack(PanelBackground, -30, -1, -40);
         body.Margin = new Padding(0,7,0,0);
         left.Controls.Add(body,0,3);
-        field = TextLine("SELECT A FIELD", Muted, 9, true);
+        field = TextLine("Select a field", Muted, 9, true);
         body.Controls.Add(field,0,0);
         StyleEditor(value, "Selected field value JSON");
         body.Controls.Add(value,0,1);
@@ -123,7 +123,7 @@ internal sealed class EditorForm : Form
         right.Padding = new Padding(10,6,10,8);
         right.Margin = Padding.Empty;
         work.Controls.Add(right,1,0);
-        right.Controls.Add(TextLine("RAW JSON    ·    Exact numbers preserved", Muted, 9, true),0,0);
+        right.Controls.Add(TextLine("JSON editor", Muted, 9, true),0,0);
         StyleEditor(raw, "Save JSON source");
         raw.ReadOnly = true;
         raw.MaxLength = SaveDocument.Limit;
@@ -141,7 +141,7 @@ internal sealed class EditorForm : Form
         right.Controls.Add(raw,0,1);
         edits.Tick += (_, _) => { edits.Stop(); if (previous != null) Reindex(false); };
 
-        status = TextLine("READY    ·    LOCAL FILES ONLY", Muted, 9, true);
+        status = TextLine("Ready · Local files only", Muted, 9, true);
         status.Padding = new Padding(18,0,0,0);
         status.AccessibleName = "Status";
         root.Controls.Add(status,0,3);
@@ -208,6 +208,47 @@ internal sealed class EditorForm : Form
         return b;
     }
 
+    private enum WindowGlyph { Minimize, Maximize, Close }
+
+    private Button WindowButton(string name, WindowGlyph glyph)
+    {
+        var control = Button("", name, false, Inset, chrome: true, isClose: glyph == WindowGlyph.Close);
+        control.Paint += (_, e) =>
+        {
+            float dpi = control.DeviceDpi / 96f;
+            float size = 10 * dpi;
+            float x = MathF.Round((control.ClientSize.Width - size) / 2);
+            float y = MathF.Round((control.ClientSize.Height - size) / 2);
+            using var pen = new Pen(Ink, 1.15f * dpi);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            switch (glyph)
+            {
+                case WindowGlyph.Minimize:
+                    e.Graphics.DrawLine(pen, x, y + size, x + size, y + size);
+                    break;
+                case WindowGlyph.Maximize:
+                    if (WindowState != FormWindowState.Maximized)
+                        e.Graphics.DrawRectangle(pen, x, y, size, size);
+                    else
+                    {
+                        float offset = 2.5f * dpi;
+                        e.Graphics.DrawLines(pen, [
+                            new PointF(x + offset, y + offset), new PointF(x + offset, y),
+                            new PointF(x + size, y), new PointF(x + size, y + size - offset),
+                            new PointF(x + size - offset, y + size - offset),
+                        ]);
+                        e.Graphics.DrawRectangle(pen, x, y + offset, size - offset, size - offset);
+                    }
+                    break;
+                case WindowGlyph.Close:
+                    e.Graphics.DrawLine(pen, x, y, x + size, y + size);
+                    e.Graphics.DrawLine(pen, x + size, y, x, y + size);
+                    break;
+            }
+        };
+        return control;
+    }
+
     private static void StyleEditor(RichTextBox text, string name)
     {
         text.Dock = DockStyle.Fill;
@@ -250,7 +291,15 @@ internal sealed class EditorForm : Form
         changing = true;
         try { raw.Text = loaded.Json; raw.ReadOnly = false; finder.Clear(); }
         finally { changing = false; }
-        caption.Text = Path.GetFileName(path) + "    ·    " + SaveDocument.Describe(loaded.Format);
+        caption.Text = Path.GetFileName(path) + "  ·  " + SaveDocument.Describe(loaded.Format);
+        open.BackColor = Base;
+        open.ForeColor = Ink;
+        open.FlatAppearance.BorderSize = 1;
+        open.FlatAppearance.MouseOverBackColor = Rule;
+        save.BackColor = Accent;
+        save.ForeColor = Inset;
+        save.FlatAppearance.BorderSize = 0;
+        save.FlatAppearance.MouseOverBackColor = Color.FromArgb(209, 234, 98);
         save.Enabled = true;
         Reindex(false);
         PutStatus("Opened · " + SaveDocument.Describe(loaded.Format));
@@ -428,7 +477,7 @@ internal sealed class EditorForm : Form
 
     private void SelectEntry(Entry? entry)
     {
-        field.Text = entry is null ? "SELECT A FIELD" : Pointer(entry.Address);
+        field.Text = entry is null ? "Select a field" : Pointer(entry.Address);
         bool scalar = entry is not null && JsonEdit.IsScalar(entry.Value);
         if (scalar)
         {
@@ -503,7 +552,7 @@ internal sealed class EditorForm : Form
     internal void Smoke(string fixture)
     {
         smoke = true;
-        if (!Visible || !IsHandleCreated || caption.IsDisposed || min.Text == "" || max.Text == "" || quit.Text == "")
+        if (!Visible || !IsHandleCreated || caption.IsDisposed || !min.Visible || !max.Visible || !quit.Visible || save.Enabled)
             throw new InvalidOperationException("Native form and custom chrome are not visible.");
         OpenFile(fixture);
         var root = tree.Nodes[0];
@@ -514,6 +563,15 @@ internal sealed class EditorForm : Form
         Reindex(true);
         if (!status.Text.StartsWith("Valid JSON", StringComparison.Ordinal))
             throw new InvalidOperationException("UI did not validate edited JSON.");
+        if (save.BackColor != Accent || open.BackColor != Base)
+            throw new InvalidOperationException("The active action did not update after opening a save.");
+        var preview = Environment.GetEnvironmentVariable("SAVELANTERN_PREVIEW");
+        if (!string.IsNullOrEmpty(preview))
+        {
+            using var image = new Bitmap(Width, Height);
+            DrawToBitmap(image, new Rectangle(0, 0, Width, Height));
+            image.Save(preview, System.Drawing.Imaging.ImageFormat.Png);
+        }
         byte[] untouched = File.ReadAllBytes(fixture);
         string folder = Path.Combine(Path.GetTempPath(), "SaveLantern-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);

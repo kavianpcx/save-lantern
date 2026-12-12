@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish tested v0.1.0 to GitHub Releases (main only)
+        description: Publish tested v0.1.1 to GitHub Releases (main only)
         type: boolean
         default: false
 
@@ -35,14 +35,15 @@ jobs:
           dotnet publish src/SaveLantern -c Release -r win-x64 --self-contained false -o "$app"
           if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
           Copy-Item LICENSE,LICENSE-lz-string,README.md "$app"
-          Compress-Archive -Path "$app\*" -DestinationPath 'dist\SaveLantern-v0.1.0-win-x64.zip'
+          Compress-Archive -Path "$app\*" -DestinationPath 'dist\SaveLantern-v0.1.1-win-x64.zip'
       - name: Launch the extracted package and exercise the native editor
         shell: pwsh
         run: |
-          $zip = 'dist\SaveLantern-v0.1.0-win-x64.zip'
+          $zip = 'dist\SaveLantern-v0.1.1-win-x64.zip'
           Expand-Archive $zip 'dist\extracted'
           $fixture = (Resolve-Path 'tests\fixtures\demo.json').Path
           $exe = (Resolve-Path 'dist\extracted\SaveLantern.exe').Path
+          $env:SAVELANTERN_PREVIEW = Join-Path $PWD 'dist\ui-preview.png'
           $p = Start-Process -FilePath $exe -ArgumentList @('--smoke', ('"' + $fixture + '"')) -PassThru
           if (-not $p.WaitForExit(60000)) {
             Stop-Process -Id $p.Id -Force
@@ -52,14 +53,15 @@ jobs:
           if (Test-Path $log) { Get-Content $log }
           if ($p.ExitCode -ne 0) { throw "Native UI smoke failed: $($p.ExitCode)" }
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  SaveLantern-v0.1.0-win-x64.zip" | Set-Content -Encoding ascii 'dist\SHA256SUMS.txt'
+          "$hash  SaveLantern-v0.1.1-win-x64.zip" | Set-Content -Encoding ascii 'dist\SHA256SUMS.txt'
       - uses: actions/upload-artifact@v4
         with:
-          name: SaveLantern-v0.1.0-Windows-x64
+          name: SaveLantern-v0.1.1-Windows-x64
           if-no-files-found: error
           path: |
-            dist/SaveLantern-v0.1.0-win-x64.zip
+            dist/SaveLantern-v0.1.1-win-x64.zip
             dist/SHA256SUMS.txt
+            dist/ui-preview.png
 
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
@@ -70,7 +72,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: SaveLantern-v0.1.0-Windows-x64
+          name: SaveLantern-v0.1.1-Windows-x64
           path: dist
       - name: Verify the tested package and publish
         env:
@@ -78,5 +80,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          gh release create v0.1.0 dist/SaveLantern-v0.1.0-win-x64.zip dist/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Save Lantern v0.1.0" --notes "Native, offline Windows x64 editor for supported local save files. Extract the ZIP, then run SaveLantern.exe. Requires Microsoft .NET Desktop Runtime 10 x64. Keep your original game save; use Save a Copy. See the README for precise format coverage and limitations. The exact ZIP passed the Windows runner's save-format and native UI tests. This project publishes unsigned binaries."
+          gh release create v0.1.1 dist/SaveLantern-v0.1.1-win-x64.zip dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Save Lantern v0.1.1" --notes "Native, offline Windows x64 editor for supported local save files. Extract the ZIP, then run SaveLantern.exe. Requires Microsoft .NET Desktop Runtime 10 x64. Keep your original game save; use Save a Copy. See the README for precise format coverage and limitations. The exact ZIP passed the Windows runner's save-format and native UI tests. This project publishes unsigned binaries."

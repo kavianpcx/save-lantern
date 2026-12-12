@@ -4,7 +4,7 @@ A lightweight native Windows editor for **your own offline game saves**. Inspect
 
 ## Download and start
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/kavianpcx/save-lantern/releases) and extract the **whole** archive. If nothing is listed yet, a tested build has not been published.
+1. Download the Windows x64 ZIP from [Releases](https://github.com/kavianpcx/save-lantern/releases) and extract the **whole** archive.
 2. Install Microsoft's **[.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)** if needed. The ZIP is framework-dependent, not a bundled runtime. Run `SaveLantern.exe` from the extracted folder.
 3. Close the game or use a copy of the active slot. In Save Lantern, select **Open file** or drop a save onto the window. Pick a field, edit its JSON value and click **Apply field**, or edit the raw JSON pane directly. Click **Save copy** and choose a new name ending in the original extension. Before replacing any game slot, keep a separate backup.
 
@@ -35,9 +35,5 @@ dotnet publish src/SaveLantern -c Release -r win-x64 --self-contained false -o o
 ```
 
 Core fixtures are synthetic and independently encoded by the upstream compression libraries. See [fixture provenance](tests/fixtures/README.md). The Windows native smoke uses the built executable with `--smoke "<absolute path to tests/fixtures/demo.json>"`; see `%TEMP%\SaveLantern-smoke.log` after completion. This does not launch a particular commercially released game.
-
-## فارسی
-
-**Save Lantern** برای تغییر فایل سیو آفلاین خودته. فایل رو باز کن، فیلد رو انتخاب کن و مقدار جدید بذار، بعد **Save copy** رو بزن تا فایل اصلی دست‌نخورده بمونه. JSON، سیو استاندارد RPG Maker MV/MZ و فایل‌هایی که واقعاً محتوای JSON دارن باز می‌شن؛ فرمت رمزگذاری‌شده یا سیو بازی آنلاین پشتیبانی نمی‌شه. برنامه سبک و بومی ویندوزه و پنجره و دکمه‌های بستن، کوچک‌کردن و تمام‌صفحه‌اش طراحی اختصاصی دارن. قبل از جایگزین‌کردن هر سیوی، از فایل اصلی بک‌آپ بگیر.
 
 Open source under [MIT](LICENSE). The LZ-String compatibility code is also MIT; see [upstream notice](LICENSE-lz-string).

@@ -9,7 +9,7 @@
     <AssemblyName>SaveLantern</AssemblyName>
     <ApplicationIcon>Assets/Lantern.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SaveLantern.Core/SaveLantern.Core.csproj" />

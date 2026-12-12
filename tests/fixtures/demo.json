@@ -1,6 +1,6 @@
 {
   "party": {"_gold": 42, "_actors": [1, 2]},
-  "player": {"name": "کاویان 🌱", "position": {"x": 17, "y": 2}},
+  "player": {"name": "Alex 🌱", "position": {"x": 17, "y": 2}},
   "game": {"counter": 900719925474099312345, "exponent": 1.250e-200},
   "switches": {"_data": [null, true, false]}
 }
