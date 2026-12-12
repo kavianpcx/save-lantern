@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using SaveLantern.Core;
 
@@ -89,6 +90,7 @@ internal sealed class EditorForm : Form
         finder.Dock = DockStyle.Fill;
         finder.Margin = new Padding(0,1,0,5);
         finder.PlaceholderText = "Find a key or JSON pointer";
+        finder.MaxLength = 512;
         finder.AccessibleName = "Search saved fields";
         finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.FixedSingle;
         finder.TextChanged += (_, _) => { edits.Stop(); if (previous != null) edits.Start(); };
@@ -124,6 +126,7 @@ internal sealed class EditorForm : Form
         right.Controls.Add(TextLine("RAW JSON    ·    Exact numbers preserved", Muted, 9, true),0,0);
         StyleEditor(raw, "Save JSON source");
         raw.ReadOnly = true;
+        raw.MaxLength = SaveDocument.Limit;
         raw.Text = "Open a compatible offline save to start.\n\n"
             + "Supported: plain JSON, JSON-based .sav/.save, RPG Maker MV and RPG Maker MZ.\n"
             + "Game-specific encrypted or binary saves are not supported.";
@@ -343,8 +346,13 @@ internal sealed class EditorForm : Form
     private static void Find(TreeNode hits, JsonElement json, string[] address, string query, ref int visited)
     {
         if (++visited >= 30000 || hits.Nodes.Count >= 250) return;
-        if (address.Length != 0 && Pointer(address).Contains(query, StringComparison.OrdinalIgnoreCase))
-            hits.Nodes.Add(MakeNode(Pointer(address), new Entry(address, json), false));
+        if (address.Length != 0)
+        {
+            string pointer = Pointer(address);
+            if (pointer.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || address[^1].Contains(query, StringComparison.OrdinalIgnoreCase))
+                hits.Nodes.Add(MakeNode(pointer, new Entry(address, json), false));
+        }
         if (json.ValueKind == JsonValueKind.Object)
         {
             foreach (var kv in json.EnumerateObject())
@@ -364,8 +372,26 @@ internal sealed class EditorForm : Form
         }
     }
 
-    private static string Pointer(string[] address) => address.Length == 0 ? "(root)" :
-        "/" + string.Join("/", address.Select(part => part.Replace("~","~0").Replace("/","~1")));
+    private static string Pointer(string[] address)
+    {
+        if (address.Length == 0) return "(root)";
+        // Bound display/search cost. Keep the underlying address untouched for applying edits.
+        const int displayCap = 512;
+        var pointer = new StringBuilder(64);
+        foreach (var part in address)
+        {
+            if (pointer.Length >= displayCap) return pointer.Append('…').ToString();
+            pointer.Append('/');
+            foreach (char ch in part)
+            {
+                if (pointer.Length >= displayCap) return pointer.Append('…').ToString();
+                if (ch == '~') pointer.Append("~0");
+                else if (ch == '/') pointer.Append("~1");
+                else pointer.Append(ch);
+            }
+        }
+        return pointer.ToString();
+    }
 
     private static TreeNode MakeNode(string label, Entry element, bool canExpand = true)
     {
