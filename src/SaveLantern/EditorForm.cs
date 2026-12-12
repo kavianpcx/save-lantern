@@ -14,14 +14,21 @@ internal sealed class EditorForm : Form
     private readonly RichTextBox raw = new(), value = new();
     private readonly TreeView tree = new();
     private readonly TextBox finder = new();
+    private readonly ComboBox suggestions = new();
+    private readonly Label hintLabel = new();
     private readonly Label caption = new(), status = new(), field = new();
     private readonly Button open, save, apply, min, max, quit;
     private readonly System.Windows.Forms.Timer edits = new() { Interval = 500 };
     private SaveDocument? previous;
     private JsonDocument? indexed;
     private string? source;
-    private bool changing, dirty, smoke;
+    private bool changing, dirty, smoke, buildingHints;
+    private Entry? activeField;
     private sealed record Entry(string[] Address, JsonElement Value);
+    private sealed record Suggestion(string Category, Entry Item)
+    {
+        public override string ToString() => Category + "  ·  " + Pointer(Item.Address);
+    }
 
     public EditorForm()
     {
@@ -37,7 +44,7 @@ internal sealed class EditorForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         KeyPreview = true;
-        AllowDrop = true;
+
         Padding = new Padding(1);
 
         var root = VStack(Base, -42, -94, -1, -28);
@@ -82,7 +89,7 @@ internal sealed class EditorForm : Form
         work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 39));
         work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 61));
         root.Controls.Add(work,0,2);
-        var left = VStack(PanelBackground, -28, -34, -1, -162);
+        var left = VStack(PanelBackground, -28, -34, -21, -32, -1, -145);
         left.Padding = new Padding(10,6,10,8);
         left.Margin = new Padding(0,0,9,0);
         work.Controls.Add(left,0,0);
@@ -95,6 +102,26 @@ internal sealed class EditorForm : Form
         finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.None;
         finder.TextChanged += (_, _) => { edits.Stop(); if (previous != null) edits.Start(); };
         left.Controls.Add(FocusFrame(finder, new Padding(0,1,0,5), new Padding(6,4,6,2)),0,1);
+        hintLabel.Text = "Likely fields · review before editing";
+        hintLabel.Dock = DockStyle.Fill;
+        hintLabel.Margin = Padding.Empty;
+        hintLabel.ForeColor = Muted;
+        hintLabel.Font = new Font("Segoe UI", 9);
+        left.Controls.Add(hintLabel, 0, 2);
+        suggestions.Dock = DockStyle.Fill;
+        suggestions.Margin = new Padding(0, 0, 0, 5);
+        suggestions.AccessibleName = "Likely fields";
+        suggestions.DropDownStyle = ComboBoxStyle.DropDownList;
+        suggestions.FlatStyle = FlatStyle.Flat;
+        suggestions.BackColor = Inset;
+        suggestions.ForeColor = Ink;
+        suggestions.MaxDropDownItems = 12;
+        suggestions.Enabled = false;
+        suggestions.Items.Add("No save loaded");
+        suggestions.SelectedIndex = 0;
+        suggestions.SelectedIndexChanged += (_, _) => { if (!buildingHints && suggestions.SelectedItem is Suggestion match) SelectSuggestion(match); };
+        left.Controls.Add(suggestions, 0, 3);
+
         tree.Dock = DockStyle.Fill;
         tree.Margin = Padding.Empty;
         tree.BackColor = Inset;
@@ -121,11 +148,11 @@ internal sealed class EditorForm : Form
         tree.AccessibleName = "Save field tree";
         tree.BeforeExpand += (_, e) => { if (e.Node is TreeNode n && n.Nodes.Count == 1 && n.Nodes[0].Tag == null && n.Tag is Entry item) AddChildren(n,item); };
         tree.AfterSelect += (_, e) => SelectEntry(e.Node?.Tag as Entry);
-        left.Controls.Add(FocusFrame(tree, Padding.Empty, new Padding(3)),0,2);
+        left.Controls.Add(FocusFrame(tree, Padding.Empty, new Padding(3)),0,4);
 
         var body = VStack(PanelBackground, -30, -1, -40);
         body.Margin = new Padding(0,7,0,0);
-        left.Controls.Add(body,0,3);
+        left.Controls.Add(body,0,5);
         field = TextLine("Select a field", Muted, 9, true);
         body.Controls.Add(field,0,0);
         StyleEditor(value, "Selected field value JSON");
@@ -144,13 +171,14 @@ internal sealed class EditorForm : Form
         raw.ReadOnly = true;
         raw.MaxLength = SaveDocument.Limit;
         raw.Text = "Open a compatible offline save to start.\n\n"
-            + "Supported: plain JSON, JSON-based .sav/.save, RPG Maker MV and RPG Maker MZ.\n"
+            + "Supported: UTF-8 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.\n"
             + "Game-specific encrypted or binary saves are not supported.";
         raw.TextChanged += (_, _) =>
         {
             if (changing || previous is null) return;
             dirty = true;
             SelectEntry(null);
+            suggestions.Enabled = false;
             PutStatus("Edited · Validate JSON or save a copy.");
             edits.Stop(); edits.Start();
         };
@@ -163,16 +191,7 @@ internal sealed class EditorForm : Form
         root.Controls.Add(status,0,3);
         save.Enabled = false;
         SelectEntry(null);
-        DragEnter += (_, e) =>
-        {
-            if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true) e.Effect = DragDropEffects.Copy;
-        };
-        DragDrop += (_, e) =>
-        {
-            if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length == 1)
-                TryOpenFile(files[0]);
-            else PutStatus("Drop one file at a time.", true);
-        };
+        WireDrops(this);
         KeyDown += (_, e) =>
         {
             if (!e.Control) return;
@@ -304,12 +323,37 @@ internal sealed class EditorForm : Form
     private bool DiscardChanges() => MessageBox.Show(this, "Discard edits not saved to a copy?", "Save Lantern",
         MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
 
+    private static string[]? DroppedFiles(DragEventArgs e)
+    {
+        if (e.Data?.GetDataPresent(DataFormats.FileDrop, false) != true) return null;
+        return e.Data.GetData(DataFormats.FileDrop, false) as string[];
+    }
+
+    private void WireDrops(Control canvas)
+    {
+        canvas.AllowDrop = true;
+        canvas.DragEnter += (_, ev) => SetDropEffect(ev);
+        canvas.DragOver += (_, ev) => SetDropEffect(ev);
+        canvas.DragDrop += (_, ev) =>
+        {
+            if (DroppedFiles(ev) is [var path] && File.Exists(path)) TryOpenFile(path);
+            else PutStatus("Drop one existing file at a time.", true);
+        };
+        foreach (Control child in canvas.Controls) WireDrops(child);
+    }
+
+    private static void SetDropEffect(DragEventArgs e)
+    {
+        e.Effect = (e.AllowedEffect & DragDropEffects.Copy) != 0 &&
+            DroppedFiles(e) is [var path] && !string.IsNullOrWhiteSpace(path) ? DragDropEffects.Copy : DragDropEffects.None;
+    }
+
     private void OpenPicker()
     {
         using var picker = new OpenFileDialog
         {
             Title = "Open an offline save",
-            Filter = "Supported saves|*.json;*.save;*.sav;*.rpgsave;*.rmmzsave|JSON|*.json|RPG Maker saves|*.rpgsave;*.rmmzsave",
+            Filter = "Common saves|*.json;*.save;*.sav;*.rpgsave;*.rmmzsave;*.gz;*.dat|All files (detect contents)|*.*",
             Multiselect = false,
             CheckFileExists = true
         };
@@ -352,9 +396,9 @@ internal sealed class EditorForm : Form
             Title = "Save a new copy (original is preserved)",
             InitialDirectory = Path.GetDirectoryName(source),
             FileName = Path.GetFileNameWithoutExtension(source) + "-edited" + previous.Extension,
-            Filter = "Same save format|*" + previous.Extension,
+            Filter = previous.Extension.Length == 0 ? "Same save format|*.*" : "Same save format|*" + previous.Extension,
             DefaultExt = previous.Extension.TrimStart('.'),
-            AddExtension = true,
+            AddExtension = previous.Extension.Length != 0,
             OverwritePrompt = false
         };
         if (picker.ShowDialog(this) != DialogResult.OK) return;
@@ -374,7 +418,7 @@ internal sealed class EditorForm : Form
     {
         if (previous is null) return;
         if (changing) return;
-        var selection = (tree.SelectedNode?.Tag as Entry)?.Address;
+        var selection = (activeField ?? tree.SelectedNode?.Tag as Entry)?.Address;
         try
         {
             SaveDocument.Validate(raw.Text);
@@ -386,6 +430,7 @@ internal sealed class EditorForm : Form
                 indexed?.Dispose();
                 indexed = parsed;
                 SelectEntry(null);
+                RefreshHints(parsed.RootElement);
                 string query = finder.Text.Trim();
                 if (query == "")
                 {
@@ -413,11 +458,12 @@ internal sealed class EditorForm : Form
         {
             tree.Nodes.Clear();
             SelectEntry(null);
+            RefreshHints(null);
             PutStatus("Invalid JSON · " + SafeError(ex), true);
         }
     }
 
-    private static void RestoreSelection(TreeNode root, string[] address)
+    private static bool RestoreSelection(TreeNode root, string[] address)
     {
         var current = root;
         for (int depth = 0; depth < address.Length; depth++)
@@ -425,10 +471,66 @@ internal sealed class EditorForm : Form
             current.Expand();
             var next = current.Nodes.Cast<TreeNode>().FirstOrDefault(n => n.Tag is Entry x
                 && x.Address.Length == depth + 1 && x.Address[depth] == address[depth]);
-            if (next is null) return;
+            if (next is null) return false;
             current = next;
         }
-        if (current.TreeView is not null) current.TreeView.SelectedNode = current;
+        if (current.TreeView is not TreeView view) return false;
+        view.SelectedNode = current;
+        current.EnsureVisible();
+        return true;
+    }
+
+    private void RefreshHints(JsonElement? root)
+    {
+        buildingHints = true;
+        try
+        {
+            suggestions.BeginUpdate();
+            suggestions.Items.Clear();
+            if (root is JsonElement json)
+            {
+                foreach (var hit in FieldSuggestions.Scan(json))
+                {
+                    if (Resolve(json, hit.Address) is JsonElement value)
+                        suggestions.Items.Add(new Suggestion(hit.Category, new Entry(hit.Address, value)));
+                }
+            }
+            int count = suggestions.Items.Count;
+            suggestions.Items.Insert(0, count == 0 ? "No likely fields" : $"Choose from {count} likely fields");
+            suggestions.SelectedIndex = 0;
+            suggestions.Enabled = count > 0;
+        }
+        finally { suggestions.EndUpdate(); buildingHints = false; }
+    }
+
+    private static JsonElement? Resolve(JsonElement value, string[] path)
+    {
+        foreach (var part in path)
+        {
+            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty(part, out var child))
+                value = child;
+            else if (value.ValueKind == JsonValueKind.Array && int.TryParse(part, out int index) && index >= 0 && index < value.GetArrayLength())
+                value = value[index];
+            else return null;
+        }
+        return value;
+    }
+
+    private void SelectSuggestion(Suggestion hint)
+    {
+        if (!suggestions.Enabled || indexed == null) return;
+        var address = hint.Item.Address;
+        if (finder.Text.Length > 0)
+        {
+            finder.Clear();
+            edits.Stop();
+            Reindex(false);
+        }
+        if (Resolve(indexed.RootElement, address) is not JsonElement current) return;
+        if (tree.Nodes.Count == 0 || !RestoreSelection(tree.Nodes[0], address))
+            tree.SelectedNode = null; // A hit past a branch's display limit can still be edited.
+        SelectEntry(new Entry(address, current));
+        PutStatus("Likely " + hint.Category.ToLowerInvariant() + " field · check its meaning before editing.");
     }
 
     private static void Find(TreeNode hits, JsonElement json, string[] address, string query, ref int visited)
@@ -516,6 +618,7 @@ internal sealed class EditorForm : Form
 
     private void SelectEntry(Entry? entry)
     {
+        activeField = entry;
         field.Text = entry is null ? "Select a field" : Pointer(entry.Address);
         bool scalar = entry is not null && JsonEdit.IsScalar(entry.Value);
         if (scalar)
@@ -531,7 +634,7 @@ internal sealed class EditorForm : Form
 
     private void ApplyField()
     {
-        var entry = tree.SelectedNode?.Tag as Entry;
+        var entry = activeField;
         if (entry is null || !apply.Enabled) return;
         try
         {
@@ -593,10 +696,22 @@ internal sealed class EditorForm : Form
         smoke = true;
         if (!Visible || !IsHandleCreated || caption.IsDisposed || !min.Visible || !max.Visible || !quit.Visible || save.Enabled)
             throw new InvalidOperationException("Native form and custom chrome are not visible.");
-        OpenFile(fixture);
-        var root = tree.Nodes[0];
-        RestoreSelection(root, ["party", "_gold"]);
-        if (value.Text != "42") throw new InvalidOperationException("Field explorer did not select the fixture value.");
+        byte[] untouched = File.ReadAllBytes(fixture);
+        var drop = new DataObject(DataFormats.FileDrop, new[] { fixture });
+        var cue = new DragEventArgs(drop, 0, 0, 0, DragDropEffects.Copy, DragDropEffects.None);
+        var binding = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var enter = typeof(Control).GetMethod("OnDragEnter", binding)!;
+        var complete = typeof(Control).GetMethod("OnDragDrop", binding)!;
+        if (!raw.AllowDrop || !tree.AllowDrop || !open.AllowDrop || !AllowDrop)
+            throw new InvalidOperationException("The whole editor is not ready to accept a drop.");
+        enter.Invoke(raw, [cue]);
+        if (cue.Effect != DragDropEffects.Copy)
+            throw new InvalidOperationException("The raw editor rejected a single local file.");
+        complete.Invoke(raw, [cue]);
+        if (suggestions.Items.Count < 2 || suggestions.Items[1] is not Suggestion detected || detected.Category != "Currency")
+            throw new InvalidOperationException("The dropped fixture did not produce a likely currency field.");
+        suggestions.SelectedIndex = 1;
+        if (value.Text != "42") throw new InvalidOperationException("The suggested field did not select the fixture value.");
         value.Text = "43";
         apply.PerformClick();
         Reindex(true);
@@ -620,7 +735,6 @@ internal sealed class EditorForm : Form
             DrawToBitmap(image, new Rectangle(0, 0, Width, Height));
             image.Save(preview, System.Drawing.Imaging.ImageFormat.Png);
         }
-        byte[] untouched = File.ReadAllBytes(fixture);
         string folder = Path.Combine(Path.GetTempPath(), "SaveLantern-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try

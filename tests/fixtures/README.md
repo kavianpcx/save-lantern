@@ -5,3 +5,5 @@
 - `mz-binary.fixture.b64` is base64 for the raw bytes of pako `deflate(demo, {level:1})`. It exercises the recognized raw zlib variant.
 
 The .b64/.txt fixture names keep the test vectors easy to audit in version control. The encoded dataset is synthetic; it does not come from a commercial game.
+- `gzip.fixture.b64` is produced by Node's independent `node:zlib.gzipSync(demoBytes,{level:1})` codec.
+- `mz-text-level6.fixture.b64` is a Node zlib UTF-8 byte-string with a high second header byte; default pako level 1 uses a low byte instead. This guards sniffing against confusing the UTF-8 wrapper with raw zlib.

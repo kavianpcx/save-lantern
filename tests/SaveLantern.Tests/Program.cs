@@ -48,6 +48,59 @@ var tests = new (string, Action)[]
         Eq(SaveFormat.RpgMakerMzBinary,after.Format);
         Eq(demo,after.Json);
     }),
+    ("content detection handles aliases without guessing unsupported binary", () =>
+    {
+        foreach (var extension in new[] { ".dat", ".save", ".Sav", "", ".rpgsave" })
+        {
+            var json = SaveDocument.Decode(Encoding.UTF8.GetBytes(demo), extension);
+            Eq(SaveFormat.Json, json.Format);
+            Eq(extension, json.Extension);
+        }
+        Eq(SaveFormat.RpgMakerMv,
+            SaveDocument.Decode(Encoding.UTF8.GetBytes(Fixture("mv.fixture.txt")), ".data").Format);
+        Eq(SaveFormat.RpgMakerMzText,
+            SaveDocument.Decode(Bytes("mz-text-level6.fixture.b64"), ".save").Format);
+        Eq(SaveFormat.RpgMakerMzBinary, SaveDocument.Decode(Bytes("mz-binary.fixture.b64"), ".bin").Format);
+        ExpectFailure(() => SaveDocument.Decode(Encoding.UTF8.GetBytes("Just a plain string."), ".sav"));
+        ExpectFailure(() => SaveDocument.Decode([0x50, 0x4b, 3, 4, 0, 0, 0, 0], ".sav"));
+    }),
+    ("independent GZip JSON fixture, safe output, corrupt stream rejection", () =>
+    {
+        var packed = Bytes("gzip.fixture.b64");
+        var doc = SaveDocument.Decode(packed, ".alternate");
+        Eq(SaveFormat.GzipJson, doc.Format);
+        Eq(demo, doc.Json);
+        var edited = JsonEdit.ReplaceScalar(doc.Json, ["party","_gold"], "321");
+        var encoded = doc.Encode(edited);
+        Check(encoded[0] == 0x1f && encoded[1] == 0x8b, "edited save lost its GZip container");
+        using var gz = new GZipStream(new MemoryStream(encoded), CompressionMode.Decompress);
+        using var reader = new StreamReader(gz, new UTF8Encoding(false, true));
+        VerifyGold(321, reader.ReadToEnd());
+        ExpectFailure(() => SaveDocument.Decode(packed[..^3], ".gz"));
+        packed[^8] ^= 0x55;
+        ExpectFailure(() => SaveDocument.Decode(packed, ".gz"));
+        using var oversized = new MemoryStream();
+        using (var z = new GZipStream(oversized, CompressionLevel.Fastest, true))
+        {
+            var block = new byte[65536];
+            for (int i = 0; i <= SaveDocument.Limit / block.Length; ++i) z.Write(block);
+        }
+        ExpectFailure(() => SaveDocument.Decode(oversized.ToArray(), ".gz"));
+    }),
+    ("likely field hints only suggest numeric known keys and exact nested paths", () =>
+    {
+        using var parsed = JsonDocument.Parse("""
+            {"party":{"_gold":42,"_items":{"3":2,"note":"fiction"}},
+             "actors":[{"_hp":17,"_mp":1,"_level":2,"_exp":{"2":337}}],
+             "memory":{"healthCheck":123,"experience":"novice","creditCard":8},
+             "wallet":{"coins":55},"other":{"playerlevel":8,"inventoryCount":19}}
+            """);
+        var found = FieldSuggestions.Scan(parsed.RootElement);
+        Eq("Currency:/party/_gold,Currency:/wallet/coins,Health:/actors/0/_hp,Mana:/actors/0/_mp,Experience:/actors/0/_exp/2,Level:/actors/0/_level,Level:/other/playerlevel,Inventory:/party/_items/3",
+            string.Join(',', found.Select(h => h.Category + ":/" + string.Join('/', h.Address))));
+        using var large = JsonDocument.Parse("[" + string.Join(',', Enumerable.Repeat("{\"health\":1}", 30000)) + "]");
+        Eq(6, FieldSuggestions.Scan(large.RootElement).Count);
+    }),
     ("nested edit holds exact adjacent numbers including exponent", () =>
     {
         var text = JsonEdit.ReplaceScalar(demo,["switches","_data","0"],"false");

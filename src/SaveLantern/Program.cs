@@ -16,7 +16,7 @@ internal static class Program
                 try
                 {
                     form.Smoke(fixture);
-                    File.WriteAllText(log, "PASS: native open/edit/validate/save/reopen and title bar controls.");
+                    File.WriteAllText(log, "PASS: native drop handler/likely fields/edit/validate/save/reopen and title bar controls.");
                     result = 0;
                 }
                 catch (Exception ex) { File.WriteAllText(log, ex.ToString()); }

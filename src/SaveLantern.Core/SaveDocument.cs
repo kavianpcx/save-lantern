@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace SaveLantern.Core;
 
-public enum SaveFormat { Json, RpgMakerMzText, RpgMakerMzBinary, RpgMakerMv }
+public enum SaveFormat { Json, GzipJson, RpgMakerMzText, RpgMakerMzBinary, RpgMakerMv }
 
 public sealed record SaveDocument(SaveFormat Format, string Json, string Extension, bool HadBom)
 {
@@ -12,10 +12,12 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly byte[] Bom = [0xef, 0xbb, 0xbf];
     private static readonly JsonDocumentOptions Options = new() { MaxDepth = 128 };
+    private static readonly uint[] CrcTable = BuildCrcTable();
 
     public static string Describe(SaveFormat fmt) => fmt switch
     {
         SaveFormat.Json => "Plain JSON",
+        SaveFormat.GzipJson => "GZip · JSON",
         SaveFormat.RpgMakerMzText => "RPG Maker MZ · UTF-8 byte string",
         SaveFormat.RpgMakerMzBinary => "RPG Maker MZ · binary zlib",
         SaveFormat.RpgMakerMv => "RPG Maker MV · LZ-String",
@@ -33,41 +35,77 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
     {
         if (bytes.Length == 0 || bytes.Length > Limit)
             throw new InvalidDataException("Save file is empty or exceeds 8 MiB.");
-        var ext = extension.ToLowerInvariant();
         bool hadBom = bytes.AsSpan().StartsWith(Bom);
-        string text;
-        SaveFormat format;
-        switch (ext)
+        var body = bytes.AsSpan(hadBom ? Bom.Length : 0);
+        SaveDocument Checked(SaveFormat format, string json, bool bom)
         {
-            case ".rmmzsave":
-                // MZ's standard file can start with ordinary zlib header bytes even though
-                // following high bytes are represented as two UTF-8 bytes. Validate both.
-                if (TryDecodeMzText(bytes, hadBom, out var decoded))
-                {
-                    format = SaveFormat.RpgMakerMzText;
-                    text = decoded;
-                }
-                else
-                {
-                    format = SaveFormat.RpgMakerMzBinary;
-                    text = DecodeMzZlib(bytes);
-                }
-                break;
-            case ".rpgsave":
-                format = SaveFormat.RpgMakerMv;
-                text = LzString.Decode(Utf8.GetString(bytes.AsSpan(hadBom ? 3 : 0)).Trim(), Limit);
-                break;
-            case ".json":
-            case ".save":
-            case ".sav":
-                format = SaveFormat.Json;
-                text = Utf8.GetString(bytes.AsSpan(hadBom ? 3 : 0));
-                break;
-            default:
-                throw new InvalidDataException("Unsupported extension. Open JSON, .save/.sav containing JSON, .rpgsave, or .rmmzsave.");
+            Validate(json);
+            return new SaveDocument(format, json, extension, bom);
         }
-        Validate(text);
-        return new SaveDocument(format, text, ext, hadBom);
+
+        // These are static codecs only. Never let a filename invoke an object deserializer.
+        if (bytes.Length >= 3 && bytes[0] == 0x1f && bytes[1] == 0x8b)
+        {
+            var jsonBytes = DecodeGzip(bytes);
+            bool jsonBom = jsonBytes.AsSpan().StartsWith(Bom);
+            return Checked(SaveFormat.GzipJson, Utf8.GetString(jsonBytes.AsSpan(jsonBom ? Bom.Length : 0)), jsonBom);
+        }
+
+        string? text;
+        try { text = Utf8.GetString(body); }
+        catch (DecoderFallbackException) { text = null; }
+        if (text is not null)
+        {
+            var lead = TrimJsonWhitespace(text.AsSpan());
+            bool knownJson = extension.ToLowerInvariant() is ".json" or ".sav" or ".save";
+            bool likelyJson = !lead.IsEmpty && (lead[0] is '{' or '[' || knownJson && "0123456789-\"tfn".Contains(lead[0]));
+            if (likelyJson)
+            {
+                try { return Checked(SaveFormat.Json, text, hadBom); }
+                catch (JsonException) when (LooksLikeMv(text)) { /* Try the validated compression codec next. */ }
+            }
+        }
+
+        bool mzTextHeader = text is { Length: >= 6 } && text[0] <= 255 && text[1] <= 255 &&
+            IsZlibHeader((byte)text[0], (byte)text[1]);
+        if (IsZlib(body) || mzTextHeader)
+        {
+            // MZ's standard file can start with ordinary zlib header bytes even though
+            // following high bytes are represented as two UTF-8 bytes. Validate both.
+            if (mzTextHeader && TryDecodeMzText(text!, out var decoded))
+                return Checked(SaveFormat.RpgMakerMzText, decoded, hadBom);
+            return Checked(SaveFormat.RpgMakerMzBinary, DecodeMzZlib(bytes), false);
+        }
+
+        if (text is not null && LooksLikeMv(text))
+        {
+            try { return Checked(SaveFormat.RpgMakerMv, LzString.Decode(text.Trim(), Limit), hadBom); }
+            catch (Exception ex) when (ex is InvalidDataException || ex is JsonException || ex is DecoderFallbackException)
+            {
+                if (extension.Equals(".rpgsave", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("This is not a valid or supported RPG Maker MV save.", ex);
+            }
+        }
+        throw new InvalidDataException("Unrecognized save data. Supports UTF-8 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.");
+    }
+
+    private static ReadOnlySpan<char> TrimJsonWhitespace(ReadOnlySpan<char> text)
+    {
+        int i = 0;
+        while (i < text.Length && text[i] is ' ' or '\t' or '\r' or '\n') i++;
+        return text[i..];
+    }
+
+    private static bool LooksLikeMv(string text)
+    {
+        var trimmed = text.AsSpan().Trim();
+        if (trimmed.Length < 4 || (trimmed.Length & 3) != 0) return false;
+        int padding = 0;
+        for (int i = trimmed.Length - 1; i >= 0 && trimmed[i] == '='; i--)
+            if (++padding > 3) return false;
+        foreach (var ch in trimmed[..(trimmed.Length - padding)])
+            if (!(char.IsAsciiLetterOrDigit(ch) || ch is '+' or '/')) return false;
+        return true;
     }
 
     public byte[] Encode(string edited)
@@ -79,6 +117,17 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
         {
             case SaveFormat.Json:
                 packed = payload;
+                break;
+            case SaveFormat.GzipJson:
+                using (var output = new MemoryStream())
+                {
+                    using (var z = new GZipStream(output, CompressionLevel.Fastest, true))
+                    {
+                        if (HadBom) z.Write(Bom);
+                        z.Write(payload);
+                    }
+                    packed = output.ToArray();
+                }
                 break;
             case SaveFormat.RpgMakerMv:
                 packed = Utf8.GetBytes(LzString.Encode(edited));
@@ -97,7 +146,7 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
             default:
                 throw new InvalidOperationException("Unknown save format.");
         }
-        if (HadBom && Format != SaveFormat.RpgMakerMzBinary)
+        if (HadBom && Format is not (SaveFormat.RpgMakerMzBinary or SaveFormat.GzipJson))
             packed = [.. Bom, .. packed];
         if (packed.Length > Limit)
             throw new InvalidDataException("Encoded save exceeds 8 MiB.");
@@ -107,7 +156,7 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
     public void WriteCopy(string path, string edited)
     {
         if (!string.Equals(Path.GetExtension(path), Extension, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Keep the original file extension (" + Extension + ").");
+            throw new InvalidDataException(Extension.Length == 0 ? "Keep the original file without an extension." : "Keep the original file extension (" + Extension + ").");
         if (File.Exists(path) || Directory.Exists(path))
             throw new IOException("That path already exists. Choose a new filename; Save Copy never overwrites.");
         var bytes = Encode(edited);
@@ -159,12 +208,11 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
             foreach (var child in value.EnumerateArray()) RejectDuplicateKeys(child);
     }
 
-    private static bool TryDecodeMzText(byte[] bytes, bool hadBom, out string text)
+    private static bool TryDecodeMzText(string packed, out string text)
     {
         text = "";
         try
         {
-            var packed = Utf8.GetString(bytes.AsSpan(hadBom ? 3 : 0));
             if (packed.Any(ch => ch > 255)) return false;
             text = DecodeMzZlib(Encoding.Latin1.GetBytes(packed));
             return true;
@@ -188,9 +236,44 @@ public sealed record SaveDocument(SaveFormat Format, string Json, string Extensi
         return Utf8.GetString(bytes);
     }
 
-    private static bool IsZlib(byte[] bytes) => bytes.Length >= 6 &&
-        (bytes[0] & 15) == 8 && (bytes[0] >> 4) <= 7 && (bytes[1] & 32) == 0 &&
-        (bytes[0] * 256 + bytes[1]) % 31 == 0;
+    private static bool IsZlib(ReadOnlySpan<byte> bytes) => bytes.Length >= 6 && IsZlibHeader(bytes[0], bytes[1]);
+
+    private static bool IsZlibHeader(byte first, byte second) =>
+        (first & 15) == 8 && (first >> 4) <= 7 && (second & 32) == 0 && (first * 256 + second) % 31 == 0;
+
+    private static byte[] DecodeGzip(byte[] bytes)
+    {
+        if (bytes.Length < 18 || bytes[2] != 8 || (bytes[3] & 0xe0) != 0)
+            throw new InvalidDataException("Unsupported or damaged GZip header.");
+        using var z = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+        var decoded = ReadBounded(z, "Decoded save");
+        var tail = bytes.AsSpan(bytes.Length - 8);
+        var crc = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(tail);
+        var size = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(tail[4..]);
+        if (size != (uint)decoded.Length || crc != ComputeCrc(decoded))
+            throw new InvalidDataException("GZip JSON checksum or size did not match.");
+        return decoded;
+    }
+
+    private static uint[] BuildCrcTable()
+    {
+        var table = new uint[256];
+        for (uint index = 0; index < table.Length; index++)
+        {
+            uint value = index;
+            for (var bit = 0; bit < 8; bit++)
+                value = (value & 1) != 0 ? 0xedb88320u ^ (value >> 1) : value >> 1;
+            table[index] = value;
+        }
+        return table;
+    }
+
+    private static uint ComputeCrc(byte[] bytes)
+    {
+        uint crc = uint.MaxValue;
+        foreach (var b in bytes) crc = CrcTable[(crc ^ b) & 255] ^ (crc >> 8);
+        return ~crc;
+    }
 
     private static uint Adler32(byte[] bytes)
     {
