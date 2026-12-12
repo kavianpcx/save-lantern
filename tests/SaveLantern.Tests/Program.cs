@@ -4,7 +4,7 @@ using System.Text.Json;
 using SaveLantern.Core;
 
 string demo = Fixture("demo.json");
-var tests = (string, Action)[]
+var tests = new (string, Action)[]
 {
     ("strict JSON, unicode, BOM, nested numbers", () =>
     {
