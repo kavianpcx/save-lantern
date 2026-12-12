@@ -115,6 +115,24 @@ internal sealed class EditorForm : Form
         suggestions.FlatStyle = FlatStyle.Flat;
         suggestions.BackColor = Inset;
         suggestions.ForeColor = Ink;
+        suggestions.DrawMode = DrawMode.OwnerDrawFixed;
+        suggestions.ItemHeight = 19;
+        suggestions.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= suggestions.Items.Count) return;
+            bool listSelection = (e.State & DrawItemState.Selected) != 0 &&
+                (e.State & DrawItemState.ComboBoxEdit) == 0;
+            var fill = listSelection ? Rule : Inset;
+            using var shade = new SolidBrush(fill);
+            e.Graphics.FillRectangle(shade, e.Bounds);
+            var bounds = Rectangle.Inflate(e.Bounds, -5, 0);
+            string label = suggestions.GetItemText(suggestions.Items[e.Index]);
+            TextRenderer.DrawText(e.Graphics, label, suggestions.Font, bounds,
+                suggestions.Enabled ? Ink : Muted, TextFormatFlags.NoPrefix |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            if ((e.State & DrawItemState.Focus) != 0)
+                ControlPaint.DrawFocusRectangle(e.Graphics, e.Bounds, Accent, fill);
+        };
         suggestions.MaxDropDownItems = 12;
         suggestions.Enabled = false;
         suggestions.Items.Add("No save loaded");
@@ -496,7 +514,7 @@ internal sealed class EditorForm : Form
                 }
             }
             int count = suggestions.Items.Count;
-            suggestions.Items.Insert(0, count == 0 ? "No likely fields" : $"Choose from {count} likely fields");
+            suggestions.Items.Insert(0, count switch { 0 => "No likely fields", 1 => "Choose a likely field", _ => $"Choose from {count} likely fields" });
             suggestions.SelectedIndex = 0;
             suggestions.Enabled = count > 0;
         }
