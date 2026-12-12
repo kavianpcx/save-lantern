@@ -1,0 +1,5 @@
+# Upstream-generated fixtures are byte-for-byte vectors over demo.json's LF bytes.
+tests/fixtures/*.json text eol=lf
+tests/fixtures/*.txt text eol=lf
+tests/fixtures/*.b64 text eol=lf
+*.ico binary
