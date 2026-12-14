@@ -6,6 +6,8 @@ A lightweight native Windows editor for **your own offline game saves**. Inspect
 
 ## Edit a save
 
+![Drop a save or use the file picker](docs/welcome.png)
+
 1. Download the [Windows x64 ZIP](https://github.com/kavianpcx/save-lantern/releases/download/v0.3.0/SaveLantern-v0.3.0-win-x64.zip) and extract the whole archive. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) if needed. Run **SaveLantern.exe**.
 2. Close the game. Drop one local save anywhere in the window or choose **Open save**. Choose **Backup** to keep an exact copy of the opening bytes.
 3. Start in **Overview**. Select a likely stat and check the path underneath it. Current health and maximum health may be separate. If the editor recognizes no stats, it opens **Value scanner** instead.
@@ -13,6 +15,8 @@ A lightweight native Windows editor for **your own offline game saves**. Inspect
 5. Choose **Save copy**, pick a new filename and location, and keep the extension. Reopen the copy and test it in your game before relying on it.
 
 ## Find a mystery number
+
+![Value scanner comparing the current 43 coins to 42 in the earlier save](docs/scanner.png)
 
 Imagine you had 42 coins, earned one and saved in another slot. Open the **newer** save first.
 
@@ -68,6 +72,6 @@ dotnet run --project tests/SaveLantern.Tests -c Release
 dotnet publish src/SaveLantern -c Release -r win-x64 --self-contained false -o out
 ```
 
-Core fixtures are synthetic and independently encoded by the upstream compression libraries. See [fixture provenance](tests/fixtures/README.md). The Windows native smoke uses the built executable with `--smoke "<absolute path to tests/fixtures/journey.json>"`; see `%TEMP%\SaveLantern-smoke.log` after completion. It exercises the native drop handler on the JSON pane, automatic detection and number preview, a generic likely field, exact opening-byte backup after a source rewrite, an engine-matched party-gold edit/save-copy/reopen, pinning, undo, redo, value comparisons and the compact layout. It does not drive Explorer's physical mouse or launch a commercial game.
+Core fixtures are synthetic and independently encoded by the upstream compression libraries. See [fixture provenance](tests/fixtures/README.md). The Windows native smoke uses the built executable with `--smoke "<absolute path to tests/fixtures/journey.json>"`; see `%TEMP%\SaveLantern-smoke.log` after completion. It exercises the native form drop handler, automatic detection and number preview, a generic likely field, exact opening-byte backup after a source rewrite, an engine-matched party-gold edit/save-copy/reopen, pinning, undo, redo, value comparisons and the compact layout. It does not drive Explorer's physical mouse or launch a commercial game.
 
 Open source under [MIT](LICENSE). The LZ-String compatibility code is also MIT; see [upstream notice](LICENSE-lz-string).
