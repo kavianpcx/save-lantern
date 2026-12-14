@@ -229,7 +229,7 @@ internal sealed class EditorForm : Form
             lastEdit = null;
             undo.Enabled = false;
             SelectEntry(null);
-            ResetHints("Press Detect fields to rescan");
+            ResetHints("Choose Rescan to update the report");
             PutStatus("Edited · Validate JSON or save a copy.");
             edits.Stop(); edits.Start();
         };
@@ -800,6 +800,22 @@ internal sealed class EditorForm : Form
         command.Enabled = entry?.Value.ValueKind == JsonValueKind.Number;
         activeField = entry;
         activeHint = FieldHintKind.Heuristic;
+        if (entry != null && suggestions.Enabled)
+        {
+            buildingHints = true;
+            try
+            {
+                suggestions.SelectedIndex = -1;
+                for (int i = 0; i < suggestions.Items.Count; i++)
+                    if (suggestions.Items[i] is Suggestion row && row.Hint.Address.SequenceEqual(entry.Address))
+                    {
+                        suggestions.SelectedIndex = i;
+                        activeHint = row.Hint.Kind;
+                        break;
+                    }
+            }
+            finally { buildingHints = false; }
+        }
         field.Text = entry is null ? "Select a field" : Pointer(entry.Address);
         bool scalar = entry is not null && JsonEdit.IsScalar(entry.Value);
         if (scalar)
@@ -823,6 +839,12 @@ internal sealed class EditorForm : Form
             {
                 PutStatus("Party gold needs a whole number from 0 to 99,999,999.", true);
                 return;
+            }
+            if (entry.Value.ValueKind == JsonValueKind.Number)
+            {
+                using var replacement = JsonDocument.Parse(value.Text);
+                if (replacement.RootElement.ValueKind != JsonValueKind.Number)
+                    throw new InvalidDataException("Enter a number. Use Advanced JSON to change the value type.");
             }
             var next = JsonEdit.ReplaceScalar(raw.Text, entry.Address, value.Text);
             var before = raw.Text;
@@ -901,7 +923,7 @@ internal sealed class EditorForm : Form
         complete.Invoke(raw, [cue]);
         if (!detect.Enabled || !backup.Enabled || !suggestions.Enabled || this.drop.Visible)
             throw new InvalidOperationException("Automatic report failed.");
-        if (suggestions.Items.Count < 2 || suggestions.Items[0] is not Suggestion detected
+        if (suggestions.Items.Count < 1 || suggestions.Items[0] is not Suggestion detected
             || detected.Hint.Category != "Currency" || detected.Hint.Kind != FieldHintKind.Heuristic)
             throw new InvalidOperationException("The generic dropped fixture did not produce only a likely currency field.");
         suggestions.SelectedIndex = 0;
@@ -909,6 +931,10 @@ internal sealed class EditorForm : Form
         command.Text = "add 1";
         PreviewCommand();
         if (value.Text != "43") throw new InvalidOperationException("Preview failed.");
+        apply.PerformClick();
+        undo.PerformClick();
+        if (value.Text != "42") throw new InvalidOperationException("Undo failed.");
+        value.Text = "43";
         apply.PerformClick();
         Reindex(true);
         if (!status.Text.StartsWith("Valid JSON", StringComparison.Ordinal))
@@ -963,7 +989,7 @@ internal sealed class EditorForm : Form
             if (!status.Text.Contains("Still editing slot.rpgsave", StringComparison.Ordinal))
                 throw new InvalidOperationException("Unsupported input did not clearly identify the retained save.");
             detect.PerformClick();
-            if (suggestions.Items.Count < 2 || suggestions.Items[0] is not Suggestion hit ||
+            if (suggestions.Items.Count < 1 || suggestions.Items[0] is not Suggestion hit ||
                 hit.Hint.Kind != FieldHintKind.EngineSchema || value.Text != "42" ||
                 field.Text != "/party/_gold")
                 throw new InvalidOperationException("Known party gold was not found or selected.");

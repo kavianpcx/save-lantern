@@ -220,7 +220,11 @@ public sealed class SaveDocument
     public void WriteCopy(string path, string edited)
     {
         var full = CheckDestination(path);
-        WriteNew(full, Encode(edited));
+        var output = Encode(edited);
+        var reopened = DecodeOwned(output, Extension);
+        if (reopened.Format != Format || reopened.Json != edited)
+            throw new InvalidDataException("The edited data cannot be reopened in the original format.");
+        WriteNew(full, output);
     }
 
     // Always use the bytes actually opened, even if the source was changed or removed later.
