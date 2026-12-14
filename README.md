@@ -18,7 +18,7 @@ Imagine you had 42 coins, earned one and saved in another slot. Open the **newer
 
 1. In **Value scanner**, enter `43`. Leave it blank if you only know the direction of change.
 2. Choose **Compare save** and open the earlier slot with 42 coins. Select **Increased**. You can also filter by **Decreased**, **Changed** or **Unchanged**.
-3. Check the current value and the previous value shown underneath. Select **Pin** to keep a candidate in **Pinned** while you explore other fields. Pins last until you open a different save.
+3. Check the current value and the previous value shown underneath. Select **Pin** to keep a candidate in **Pinned** while you explore other fields. Choose **Label** to give an unknown number your own nickname and pin it. Labels and pins last until you open a save again. They never enter your game file.
 4. Edit the current save. The reference stays read-only. **Clear** removes the reference and filters.
 
 The scanner reads local save files only. It never connects to a running game. It compares numbers at matching paths. Reordered arrays can point to different items, so use saves with the same structure. Missing paths are excluded from change filters. Numbers without a reliable label appear as **Unknown**. Exact comparisons retain large integers and decimal exponents. Comparison supports up to 4,096 characters per number and signed 32-bit exponents.

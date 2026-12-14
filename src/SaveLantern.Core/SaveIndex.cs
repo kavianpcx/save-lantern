@@ -33,16 +33,16 @@ public record SaveField(string[] Path, string Pointer, JsonValueKind Kind, strin
 
 public sealed class SaveIndex
 {
-    public Dictionary<string,SaveField> Fields { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, SaveField> Fields { get; } = new(StringComparer.Ordinal);
     public bool Limited { get; private set; }
     public SaveIndex(string json, SaveFormat format)
     {
         SaveDocument.Validate(json);
         using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 128 });
-        bool party = FieldSuggestions.MatchesRpgMakerPartyGold(doc.RootElement,format);
+        bool party = FieldSuggestions.MatchesRpgMakerPartyGold(doc.RootElement, format);
         var path = new List<string>();
         int nodes = 0, budget = 8_000_000;
-        Visit(doc.RootElement,"");
+        Visit(doc.RootElement, "");
 
         void Visit(JsonElement v, string pointer)
         {
@@ -55,14 +55,14 @@ public sealed class SaveIndex
             {
                 bool verified = party && pointer == "/party/_gold";
                 string? label = verified ? "Party gold" : v.ValueKind == JsonValueKind.Number ? FieldSuggestions.Guess(path) : null;
-                Fields.Add(pointer, new(path.ToArray(),pointer,v.ValueKind,v.GetRawText(),label,verified));
+                Fields.Add(pointer, new(path.ToArray(), pointer, v.ValueKind, v.GetRawText(), label, verified));
                 return;
             }
             void Child(string key, JsonElement child)
             {
                 path.Add(key);
-                Visit(child,pointer + "/" + key.Replace("~","~0").Replace("/","~1"));
-                path.RemoveAt(path.Count-1);
+                Visit(child, pointer + "/" + key.Replace("~", "~0").Replace("/", "~1"));
+                path.RemoveAt(path.Count - 1);
             }
             if (v.ValueKind == JsonValueKind.Array)
             {
@@ -75,7 +75,7 @@ public sealed class SaveIndex
             }
             else foreach (var item in v.EnumerateObject())
             {
-                Child(item.Name,item.Value);
+                Child(item.Name, item.Value);
                 if (Limited) break;
             }
         }
@@ -92,10 +92,16 @@ public sealed class SaveIndex
             var now = Magnitude.Parse(field.Token);
             if (target != null && now.Compare(target) != 0) return false;
             if (filter == "Any") return true;
-            if (!earlier!.Fields.TryGetValue(field.Pointer,out var old) || !old.Numeric) return false;
+            if (!earlier!.Fields.TryGetValue(field.Pointer, out var old) || !old.Numeric) return false;
             int delta = now.Compare(Magnitude.Parse(old.Token));
-            return filter switch { "Increased" => delta > 0, "Decreased" => delta < 0,
-                "Changed" => delta != 0, "Unchanged" => delta == 0, _ => false };
+            return filter switch
+            {
+                "Increased" => delta > 0,
+                "Decreased" => delta < 0,
+                "Changed" => delta != 0,
+                "Unchanged" => delta == 0,
+                _ => false
+            };
         });
     }
 
@@ -107,18 +113,18 @@ public sealed class SaveIndex
             if (token.Length > 4096) throw new InvalidDataException("Scan numbers must fit in 4,096 characters.");
             using var doc = JsonDocument.Parse(token);
             if (doc.RootElement.ValueKind != JsonValueKind.Number) throw new InvalidDataException("Enter a number like 42.");
-            var pieces = token.TrimStart('-').Split('e','E');
+            var pieces = token.TrimStart('-').Split('e', 'E');
             int exponent = 0;
-            if (pieces.Length > 1 && !int.TryParse(pieces[1], NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out exponent))
+            if (pieces.Length > 1 && !int.TryParse(pieces[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
                 throw new InvalidDataException("Exponent is too large to compare.");
             var digits = pieces[0].Split('.');
             string significant = string.Concat(digits).TrimStart('0');
-            if (significant.Length == 0) return new(0,0,"");
+            if (significant.Length == 0) return new(0, 0, "");
             return new(token[0] == '-' ? -1 : 1, (long)exponent + significant.Length -
-                (digits.Length == 2 ? digits[1].Length : 0),significant.TrimEnd('0'));
+                (digits.Length == 2 ? digits[1].Length : 0), significant.TrimEnd('0'));
         }
 
         public int Compare(Magnitude b) => Sign != b.Sign ? Sign.CompareTo(b.Sign) :
-            Sign * (Scale == b.Scale ? string.CompareOrdinal(Digits,b.Digits) : Scale.CompareTo(b.Scale));
+            Sign * (Scale == b.Scale ? string.CompareOrdinal(Digits, b.Digits) : Scale.CompareTo(b.Scale));
     }
 }
