@@ -6,6 +6,50 @@ using SaveLantern.Core;
 string demo = Fixture("demo.json");
 var tests = new (string, Action)[]
 {
+    ("scanner resolves identical values with a reference, excludes missing fields", () =>
+    {
+        var before = new SaveIndex("""{"a":41,"b":42,"c":45,"s":"42"}""", SaveFormat.Json);
+        var now = new SaveIndex("""{"a":42,"b":42,"c":42,"d":42,"s":"42"}""", SaveFormat.Json);
+        Eq(4, now.Scan("42","Any",null).Count());
+        Eq("/a", now.Scan("42","Increased",before).Single().Pointer);
+        Eq("/b", now.Scan("42","Unchanged",before).Single().Pointer);
+        Eq("/c", now.Scan("42","Decreased",before).Single().Pointer);
+        Eq(2, now.Scan("","Changed",before).Count());
+        ExpectFailure(()=>now.Scan("42","Changed",null).ToArray());
+        ExpectFailure(()=>now.Scan("42 coins","Any",null).ToArray());
+    }),
+    ("scanner compares exact decimals, signed zero, exponents and giant integers", () =>
+    {
+        var now = new SaveIndex("[0,-0,1.00,10e-1,-1.001,9007199254740993,1e-500]",SaveFormat.Json);
+        var old = new SaveIndex("[0,0,1,1,-1,9007199254740992,0]",SaveFormat.Json);
+        Eq(2,now.Scan("1","Any",null).Count());
+        Eq(2,now.Scan("0","Any",null).Count());
+        Eq("/4",now.Scan("","Decreased",old).Single().Pointer);
+        Eq("/5",now.Scan("9007199254740993","Increased",old).Single().Pointer);
+        Eq(2,now.Scan("","Increased",old).Count());
+    }),
+    ("report labels known keys without inventing meanings and escapes pointers", () =>
+    {
+        var now = new SaveIndex("""{"health":{"max":100,"current":23},"a/b":{"~x":41},"items":{"4":3},"unknown":9}""",SaveFormat.Json);
+        Eq("Max health",now.Fields["/health/max"].Title);
+        Eq("Health",now.Fields["/health/current"].Title);
+        Eq("Unknown number",now.Fields["/a~1b/~0x"].Title);
+        Eq("Inventory",now.Fields["/items/4"].Category!);
+        Check(now.Fields["/unknown"].Category==null,"Guessed unknown stat");
+    }),
+    ("simple editor preserves types and prevents invalid engine gold", () =>
+    {
+        var data = """{"name":"Sam","flag":false,"count":3}""";
+        var fields = new SaveIndex(data,SaveFormat.Json).Fields;
+        var changed = new SaveIndex(fields["/name"].Replace(data,"Lee \"L\""),SaveFormat.Json);
+        Eq("Lee \"L\"",changed.Fields["/name"].Display);
+        ExpectFailure(()=>fields["/count"].Replace(data,"false"));
+        Eq("true",new SaveIndex(fields["/flag"].Replace(data,"true"),SaveFormat.Json).Fields["/flag"].Display);
+        var mv=SaveDocument.Decode(Encoding.UTF8.GetBytes(Fixture("mv-party.fixture.txt")),".rpgsave");
+        var gold=new SaveIndex(mv.Json,mv.Format).Fields["/party/_gold"];
+        Check(gold.Verified,"Missing match");
+        ExpectFailure(()=>gold.Replace(mv.Json,"100000000"));
+    }),
     ("Base64 round trip, nested hints and quick commands", () => {
         var file = SaveDocument.Decode(Encoding.UTF8.GetBytes(Convert.ToBase64String("{\"health\":{\"current\":85}}"u8)), ".dat");
         Eq(SaveFormat.Base64Json, file.Format);

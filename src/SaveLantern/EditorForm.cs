@@ -114,7 +114,7 @@ internal sealed partial class EditorForm : Form
         raw.BackColor=Surface;
         raw.DetectUrls=false;
         raw.AccessibleName="Advanced JSON";
-        raw.TextChanged+=(_,_)=>{if(!busy){rawChanged=true;Invalidate();}};
+        raw.TextChanged+=(_,_)=>{if(!busy){rawChanged=true;undo.Enabled=redo.Enabled=false;Invalidate();}};
         drop.Text="Release one save to open it";
         drop.ForeColor=Night;
         drop.BackColor=Gold;

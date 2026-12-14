@@ -63,7 +63,7 @@ internal static class Studio
             g.FillPolygon(brush,pts.ToArray());
         }
         using var veil=new LinearGradientBrush(new Rectangle(0,0,w,h),C(0x24243e),Color.Transparent,0f);
-        veil.InterpolationColors = new ColorBlend { Colors=[C(0x24243e),C(0x24243e),Color.Transparent],Positions=[0f,.39f,.8f] };
+        veil.InterpolationColors = new ColorBlend { Colors=[C(0x24243e),C(0x24243e),Color.Transparent],Positions=[0f,.39f,1f] };
         g.FillRectangle(veil,0,0,w,h);
         g.Restore(state);
     }
