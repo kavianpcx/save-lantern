@@ -16,7 +16,7 @@ internal static class Program
                 try
                 {
                     form.Smoke(fixture);
-                    File.WriteAllText(log, "PASS: native drop/open, automatic engine and likely fields, exact opening-byte backup, gold edit/save/reopen, focus/layout and window controls.");
+                    File.WriteAllText(log, "PASS: native drop/open, automatic engine and likely fields, exact opening-byte backup, gold edit/save/reopen, pins, scanner comparison, undo/redo and compact layout.");
                     result = 0;
                 }
                 catch (Exception ex) { File.WriteAllText(log, ex.ToString()); }

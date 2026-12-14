@@ -13,6 +13,11 @@ public static class FieldSuggestions
     private const int VisitLimit = 20000, MaxPerCategory = 6;
     private static readonly Dictionary<string, string> Categories = new(StringComparer.Ordinal)
     {
+        ["wallet"] = "Currency", ["funds"] = "Currency", ["dollars"] = "Currency",
+        ["playercash"] = "Currency", ["playermoney"] = "Currency", ["silver"] = "Currency",
+        ["healthpoints"] = "Health", ["playerhp"] = "Health", ["playerhealth"] = "Health",
+        ["shield"] = "Shield", ["armor"] = "Armor", ["armour"] = "Armor",
+        ["speed"] = "Stats", ["luck"] = "Stats", ["highscore"] = "Score",
         ["balance"] = "Currency", ["coin"] = "Currency", ["diamonds"] = "Currency",
         ["playergold"] = "Currency", ["playercoins"] = "Currency", ["پول"] = "Currency", ["سکه"] = "Currency",
         ["energy"] = "Energy", ["maxenergy"] = "Energy", ["currentenergy"] = "Energy",
@@ -31,7 +36,7 @@ public static class FieldSuggestions
         ["strength"] = "Stats", ["agility"] = "Stats", ["dexterity"] = "Stats", ["attack"] = "Stats",
         ["defense"] = "Stats", ["defence"] = "Stats", ["vitality"] = "Stats"
     };
-    private static readonly string[] CategoryOrder = ["Currency", "Health", "Mana", "Experience", "Level", "Stamina", "Stats", "Inventory", "Energy", "Lives", "Score"];
+    private static readonly string[] CategoryOrder = ["Currency", "Health", "Mana", "Experience", "Level", "Stamina", "Stats", "Inventory", "Energy", "Lives", "Score", "Shield", "Armor"];
 
     public static IReadOnlyList<FieldHint> Scan(JsonElement root, SaveFormat? format = null)
     {
@@ -39,26 +44,20 @@ public static class FieldSuggestions
         var groups = CategoryOrder.ToDictionary(category => category, _ => new List<FieldHint>());
         var path = new List<string>();
         int visited = 0;
-        Visit(root, "");
+        Visit(root);
         var guesses = CategoryOrder.SelectMany(name => groups[name]);
         return knownGold
             ? [new FieldHint("Party gold", ["party", "_gold"], FieldHintKind.EngineSchema), .. guesses]
             : guesses.ToArray();
 
-        void Visit(JsonElement value, string mapCategory)
+        void Visit(JsonElement value)
         {
             if (++visited > VisitLimit) return;
             if (value.ValueKind == JsonValueKind.Number && path.Count > 0)
             {
                 string key = path[^1];
                 if (knownGold && path.Count == 2 && path[0] == "party" && key == "_gold") return;
-                var normalized = Normalize(key);
-                string? category = Categories.GetValueOrDefault(normalized);
-                if (category is null && path.Count > 1 && normalized is "current" or "amount" or "value" or "max")
-                    category = Categories.GetValueOrDefault(Normalize(path[^2]));
-                if (category is null && mapCategory.Length > 0 && key.Length <= 10
-                    && key.All(char.IsAsciiDigit))
-                    category = mapCategory;
+                var category = Guess(path);
                 if (category is not null && groups[category].Count < MaxPerCategory)
                     groups[category].Add(new FieldHint(category, path.ToArray()));
                 return;
@@ -67,17 +66,11 @@ public static class FieldSuggestions
             if (value.ValueKind == JsonValueKind.Object)
             {
                 // Numeric children of RPG Maker's inventory and class-XP dictionaries.
-                string group = path.Count == 0 ? "" : Normalize(path[^1]) switch
-                {
-                    "items" or "weapons" or "armors" or "inventory" or "itemcounts" => "Inventory",
-                    "exp" or "experience" => "Experience",
-                    _ => ""
-                };
                 foreach (var prop in value.EnumerateObject())
                 {
                     if (visited >= VisitLimit) break;
                     path.Add(prop.Name);
-                    Visit(prop.Value, group);
+                    Visit(prop.Value);
                     path.RemoveAt(path.Count - 1);
                 }
             }
@@ -88,18 +81,37 @@ public static class FieldSuggestions
                 {
                     if (visited >= VisitLimit) break;
                     path.Add((i++).ToString(CultureInfo.InvariantCulture));
-                    Visit(item, "");
+                    Visit(item);
                     path.RemoveAt(path.Count - 1);
                 }
             }
         }
     }
 
+    internal static string? Guess(IReadOnlyList<string> path)
+    {
+        if (path.Count == 0) return null;
+        var key = Normalize(path[^1]);
+        if (Categories.TryGetValue(key, out var direct)) return direct;
+        if (path.Count < 2) return null;
+        var parent = Normalize(path[^2]);
+        if (key is "current" or "amount" or "value" or "max" or "total" or "count")
+            return Categories.GetValueOrDefault(parent);
+        if (path[^1].Length is > 0 and <= 10 && path[^1].All(char.IsAsciiDigit))
+            return parent switch
+            {
+                "items" or "weapons" or "armors" or "inventory" or "itemcounts" => "Inventory",
+                "exp" or "experience" => "Experience",
+                _ => null
+            };
+        return null;
+    }
+
     public static bool TryParseGoldInput(string text) =>
         long.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out long amount)
         && amount <= 99_999_999;
 
-    private static bool MatchesRpgMakerPartyGold(JsonElement root, SaveFormat? format)
+    internal static bool MatchesRpgMakerPartyGold(JsonElement root, SaveFormat? format)
     {
         if (format is not (SaveFormat.RpgMakerMv or SaveFormat.RpgMakerMzText) || root.ValueKind != JsonValueKind.Object
             || !root.TryGetProperty("party", out var party) || !HasClass(party, "Game_Party")
