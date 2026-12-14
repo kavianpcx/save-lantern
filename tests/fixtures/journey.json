@@ -1,0 +1,6 @@
+{
+  "party": {"_gold": 42, "_actors": [1, 2]},
+  "player": {"name": "Alex", "health": {"current": 85, "max": 120}, "mana": 64, "xp": 2850, "level": 17, "stamina": 90},
+  "inventory": {"12": 4, "18": 2},
+  "world": {"chapter": 3, "location": "North Harbor"}
+}

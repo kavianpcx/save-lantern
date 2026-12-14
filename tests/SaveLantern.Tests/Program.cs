@@ -6,6 +6,18 @@ using SaveLantern.Core;
 string demo = Fixture("demo.json");
 var tests = new (string, Action)[]
 {
+    ("Base64 round trip, nested hints and quick commands", () => {
+        var file = SaveDocument.Decode(Encoding.UTF8.GetBytes(Convert.ToBase64String("{\"health\":{\"current\":85}}"u8)), ".dat");
+        Eq(SaveFormat.Base64Json, file.Format);
+        using var root = JsonDocument.Parse(file.Json);
+        var hint = FieldSuggestions.Scan(root.RootElement).Single();
+        Eq("Health",hint.Category);
+        var changed = JsonEdit.ReplaceScalar(file.Json,hint.Address,QuickEdit.Preview("85","اضافه ۱۵"));
+        Eq(changed,SaveDocument.Decode(file.Encode(changed),".dat").Json);
+        Eq("18014398509481986",QuickEdit.Preview("9007199254740993","multiply 2"));
+        ExpectFailure(() => QuickEdit.Preview("1.2","add 1"));
+        ExpectFailure(() => QuickEdit.Preview("12","wrong 1"));
+    }),
     ("strict JSON, unicode, BOM, nested numbers", () =>
     {
         var bom = new byte[] {0xef, 0xbb, 0xbf};

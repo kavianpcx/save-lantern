@@ -13,6 +13,10 @@ public static class FieldSuggestions
     private const int VisitLimit = 20000, MaxPerCategory = 6;
     private static readonly Dictionary<string, string> Categories = new(StringComparer.Ordinal)
     {
+        ["balance"] = "Currency", ["coin"] = "Currency", ["diamonds"] = "Currency",
+        ["playergold"] = "Currency", ["playercoins"] = "Currency", ["پول"] = "Currency", ["سکه"] = "Currency",
+        ["energy"] = "Energy", ["maxenergy"] = "Energy", ["currentenergy"] = "Energy",
+        ["skillpoints"] = "Stats", ["lives"] = "Lives", ["score"] = "Score",
         ["gold"] = "Currency", ["money"] = "Currency", ["coins"] = "Currency", ["cash"] = "Currency",
         ["currency"] = "Currency", ["credits"] = "Currency", ["gems"] = "Currency",
         ["hp"] = "Health", ["health"] = "Health", ["currenthealth"] = "Health",
@@ -27,7 +31,7 @@ public static class FieldSuggestions
         ["strength"] = "Stats", ["agility"] = "Stats", ["dexterity"] = "Stats", ["attack"] = "Stats",
         ["defense"] = "Stats", ["defence"] = "Stats", ["vitality"] = "Stats"
     };
-    private static readonly string[] CategoryOrder = ["Currency", "Health", "Mana", "Experience", "Level", "Stamina", "Stats", "Inventory"];
+    private static readonly string[] CategoryOrder = ["Currency", "Health", "Mana", "Experience", "Level", "Stamina", "Stats", "Inventory", "Energy", "Lives", "Score"];
 
     public static IReadOnlyList<FieldHint> Scan(JsonElement root, SaveFormat? format = null)
     {
@@ -50,6 +54,8 @@ public static class FieldSuggestions
                 if (knownGold && path.Count == 2 && path[0] == "party" && key == "_gold") return;
                 var normalized = Normalize(key);
                 string? category = Categories.GetValueOrDefault(normalized);
+                if (category is null && path.Count > 1 && normalized is "current" or "amount" or "value" or "max")
+                    category = Categories.GetValueOrDefault(Normalize(path[^2]));
                 if (category is null && mapCategory.Length > 0 && key.Length <= 10
                     && key.All(char.IsAsciiDigit))
                     category = mapCategory;

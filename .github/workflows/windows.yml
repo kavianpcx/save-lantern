@@ -41,7 +41,7 @@ jobs:
         run: |
           $zip = 'dist\SaveLantern-v0.2.0-win-x64.zip'
           Expand-Archive $zip 'dist\extracted'
-          $fixture = (Resolve-Path 'tests\fixtures\demo.json').Path
+          $fixture = (Resolve-Path 'tests\fixtures\journey.json').Path
           $exe = (Resolve-Path 'dist\extracted\SaveLantern.exe').Path
           $env:SAVELANTERN_PREVIEW = Join-Path $PWD 'dist\ui-preview.png'
           $p = Start-Process -FilePath $exe -ArgumentList @('--smoke', ('"' + $fixture + '"')) -PassThru

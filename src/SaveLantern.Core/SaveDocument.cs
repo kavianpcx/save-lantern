@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace SaveLantern.Core;
 
-public enum SaveFormat { Json, GzipJson, RpgMakerMzText, RpgMakerMzBinary, RpgMakerMv, JsonUtf16Le, JsonUtf16Be }
+public enum SaveFormat { Json, GzipJson, RpgMakerMzText, RpgMakerMzBinary, RpgMakerMv, JsonUtf16Le, JsonUtf16Be, Base64Json }
 
 public sealed class SaveDocument
 {
@@ -34,6 +34,7 @@ public sealed class SaveDocument
 
     public static string Describe(SaveFormat fmt) => fmt switch
     {
+        SaveFormat.Base64Json => "Base64 · JSON",
         SaveFormat.Json => "Plain JSON",
         SaveFormat.JsonUtf16Le => "Plain JSON · UTF-16 LE",
         SaveFormat.JsonUtf16Be => "Plain JSON · UTF-16 BE",
@@ -117,6 +118,22 @@ public sealed class SaveDocument
 
         if (text is not null && LooksLikeMv(text))
         {
+            var buffer = new byte[bytes.Length];
+            if (Convert.TryFromBase64String(text.Trim(), buffer, out int count))
+            {
+                var decodedBytes = buffer.AsSpan(0, count);
+                var content = decodedBytes.TrimStart((byte)' ');
+                if (!content.IsEmpty && (content[0] == '{' || content[0] == '[' || content[0] is 9 or 10 or 13))
+                {
+                    try
+                    {
+                        var inner = Utf8.GetString(decodedBytes);
+                        if (inner.TrimStart().StartsWith('{') || inner.TrimStart().StartsWith('['))
+                            return Checked(SaveFormat.Base64Json, inner, hadBom);
+                    }
+                    catch (Exception ex) when (ex is DecoderFallbackException or JsonException or InvalidDataException) { }
+                }
+            }
             try { return Checked(SaveFormat.RpgMakerMv, LzString.Decode(text.Trim(), Limit), hadBom); }
             catch (Exception ex) when (ex is InvalidDataException || ex is JsonException || ex is DecoderFallbackException)
             {
@@ -124,7 +141,7 @@ public sealed class SaveDocument
                     throw new InvalidDataException("This is not a valid or supported RPG Maker MV save.", ex);
             }
         }
-        throw new InvalidDataException("Unrecognized save data. Supports UTF-8 or BOM-marked UTF-16 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.");
+        throw new InvalidDataException("Unrecognized save data. Supports Base64 JSON, UTF-8 or BOM-marked UTF-16 JSON, GZip JSON, and standard RPG Maker MV/MZ saves.");
     }
 
     private static ReadOnlySpan<char> TrimJsonWhitespace(ReadOnlySpan<char> text)
@@ -153,6 +170,9 @@ public sealed class SaveDocument
         byte[] packed;
         switch (Format)
         {
+            case SaveFormat.Base64Json:
+                packed = Utf8.GetBytes(Convert.ToBase64String(payload));
+                break;
             case SaveFormat.Json:
                 packed = payload;
                 break;
@@ -190,7 +210,7 @@ public sealed class SaveDocument
             default:
                 throw new InvalidOperationException("Unknown save format.");
         }
-        if (HadBom && Format is (SaveFormat.Json or SaveFormat.RpgMakerMv or SaveFormat.RpgMakerMzText))
+        if (HadBom && Format is (SaveFormat.Base64Json or SaveFormat.Json or SaveFormat.RpgMakerMv or SaveFormat.RpgMakerMzText))
             packed = [.. Bom, .. packed];
         if (packed.Length > Limit)
             throw new InvalidDataException("Encoded save exceeds 8 MiB.");

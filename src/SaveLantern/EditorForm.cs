@@ -8,13 +8,17 @@ namespace SaveLantern;
 internal sealed class EditorForm : Form
 {
     private static readonly Color Ink = Color.FromArgb(235, 239, 251), Muted = Color.FromArgb(170, 179, 205),
-        Base = Color.FromArgb(17, 21, 33), PanelBackground = Color.FromArgb(24, 30, 47),
-        Inset = Color.FromArgb(13, 17, 28), Rule = Color.FromArgb(45, 54, 80),
-        Accent = Color.FromArgb(232, 252, 127), Warn = Color.FromArgb(255, 166, 162);
+        Base = Color.FromArgb(19, 23, 30), PanelBackground = Color.FromArgb(31, 37, 47),
+        Inset = Color.FromArgb(15, 19, 25), Rule = Color.FromArgb(55, 66, 83),
+        Accent = Color.FromArgb(255, 190, 96), Warn = Color.FromArgb(255, 166, 162);
     private readonly RichTextBox raw = new(), value = new();
     private readonly TreeView tree = new();
     private readonly TextBox finder = new();
-    private readonly ComboBox suggestions = new();
+    private readonly ListBox suggestions = new();
+    private readonly TextBox command = new();
+    private readonly Button mode, undo;
+    private readonly Label drop = TextLine("Drop one save here to open it", Inset, 15, true);
+    private string? lastEdit;
     private readonly Label hintLabel = new();
     private readonly Label caption = new(), status = new(), field = new();
     private readonly Button open, save, backup, detect, apply, min, max, quit;
@@ -42,7 +46,7 @@ internal sealed class EditorForm : Form
         BackColor = Base;
         ForeColor = Ink;
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(760, 540);
+        MinimumSize = new Size(820, 600);
         Size = new Size(1140, 760);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -56,7 +60,7 @@ internal sealed class EditorForm : Form
         title.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         for (int i = 0; i < 3; i++) title.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 49));
         root.Controls.Add(title, 0, 0);
-        var brand = TextLine("◆   Save Lantern", Ink, 11, true);
+        var brand = TextLine("◆   Save Lantern     /     OFFLINE", Accent, 11, true);
         brand.Padding = new Padding(16, 0, 0, 0);
         title.Controls.Add(brand, 0, 0);
         brand.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Clicks == 1) DragTitle(); };
@@ -80,7 +84,7 @@ internal sealed class EditorForm : Form
         var check = Button("Validate", "Validate JSON and refresh tree");
         save = Button("Save copy", "Save an edited copy");
         backup = Button("Export backup", "Export exact bytes from the opened source");
-        detect = Button("Detect fields", "Detect known and likely save fields");
+        detect = Button("Rescan", "Detect known and likely save fields");
         open.Click += (_, _) => OpenPicker();
         check.Click += (_, _) => Reindex(true);
         save.Click += (_, _) => SavePicker();
@@ -90,64 +94,40 @@ internal sealed class EditorForm : Form
         actions.Controls.Add(backup); actions.Controls.Add(save);
         caption = TextLine("No save loaded", Accent, 9, true);
         bar.Controls.Add(caption, 0, 1);
-        bar.Controls.Add(TextLine("Detect fields to find likely values. Export backup to keep the exact original.", Muted),0,2);
+        bar.Controls.Add(TextLine("Drop a save anywhere. Select a value, apply your changes, then save a new copy.", Muted),0,2);
 
         var work = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Base, Margin = Padding.Empty, ColumnCount = 2,
             Padding = new Padding(18, 14, 18, 10) };
         work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 39));
         work.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 61));
         root.Controls.Add(work,0,2);
-        var left = VStack(PanelBackground, -28, -34, -21, -32, -1, -145);
-        left.Padding = new Padding(10,6,10,8);
+        var left = VStack(PanelBackground, -35, -38, -1, -186);
+        left.Padding = new Padding(15,9,15,14);
         left.Margin = new Padding(0,0,9,0);
         work.Controls.Add(left,0,0);
-        left.Controls.Add(TextLine("Fields", Muted, 9, true),0,0);
+        left.Controls.Add(TextLine("All fields", Ink, 11, true),0,0);
         finder.Dock = DockStyle.Fill;
         finder.Margin = new Padding(0,1,0,5);
-        finder.PlaceholderText = "Find a key or JSON pointer";
+        finder.PlaceholderText = "Search all fields…";
         finder.MaxLength = 512;
         finder.AccessibleName = "Search saved fields";
         finder.BackColor = Inset; finder.ForeColor = Ink; finder.BorderStyle = BorderStyle.None;
         finder.TextChanged += (_, _) => { edits.Stop(); if (previous != null) edits.Start(); };
         left.Controls.Add(FocusFrame(finder, new Padding(0,1,0,5), new Padding(6,4,6,2)),0,1);
-        hintLabel.Text = "Detected fields · review before editing";
-        hintLabel.AutoEllipsis = true;
-        hintLabel.Dock = DockStyle.Fill;
-        hintLabel.Margin = Padding.Empty;
-        hintLabel.ForeColor = Muted;
-        hintLabel.Font = new Font("Segoe UI", 9);
-        left.Controls.Add(hintLabel, 0, 2);
         suggestions.Dock = DockStyle.Fill;
-        suggestions.Margin = new Padding(0, 0, 0, 5);
-        suggestions.AccessibleName = "Detected fields";
-        suggestions.DropDownStyle = ComboBoxStyle.DropDownList;
-        suggestions.FlatStyle = FlatStyle.Flat;
+        suggestions.IntegralHeight = false;
+        suggestions.BorderStyle = BorderStyle.None;
+        suggestions.AccessibleName = "Save report";
         suggestions.BackColor = Inset;
         suggestions.ForeColor = Ink;
         suggestions.DrawMode = DrawMode.OwnerDrawFixed;
-        suggestions.ItemHeight = 19;
-        suggestions.DrawItem += (_, e) =>
+        suggestions.ItemHeight = 61;
+        suggestions.DrawItem += DrawReport;
+        suggestions.SelectedIndexChanged += (_, _) =>
         {
-            if (e.Index < 0 || e.Index >= suggestions.Items.Count) return;
-            bool listSelection = (e.State & DrawItemState.Selected) != 0 &&
-                (e.State & DrawItemState.ComboBoxEdit) == 0;
-            var fill = listSelection ? Rule : Inset;
-            using var shade = new SolidBrush(fill);
-            e.Graphics.FillRectangle(shade, e.Bounds);
-            var bounds = Rectangle.Inflate(e.Bounds, -5, 0);
-            string label = suggestions.GetItemText(suggestions.Items[e.Index]) ?? "";
-            TextRenderer.DrawText(e.Graphics, label, suggestions.Font, bounds,
-                suggestions.Enabled ? Ink : Muted, TextFormatFlags.NoPrefix |
-                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-            if ((e.State & DrawItemState.Focus) != 0)
-                ControlPaint.DrawFocusRectangle(e.Graphics, e.Bounds, Accent, fill);
+            if (!buildingHints && suggestions.SelectedItem is Suggestion match) SelectSuggestion(match);
         };
-        suggestions.MaxDropDownItems = 12;
-        suggestions.Enabled = false;
-        suggestions.Items.Add("Open a save to detect fields");
-        suggestions.SelectedIndex = 0;
-        suggestions.SelectedIndexChanged += (_, _) => { if (!buildingHints && suggestions.SelectedItem is Suggestion match) SelectSuggestion(match); };
-        left.Controls.Add(suggestions, 0, 3);
+        ResetHints("Drop a save here or choose Open file");
 
         tree.Dock = DockStyle.Fill;
         tree.Margin = Padding.Empty;
@@ -175,25 +155,67 @@ internal sealed class EditorForm : Form
         tree.AccessibleName = "Save field tree";
         tree.BeforeExpand += (_, e) => { if (e.Node is TreeNode n && n.Nodes.Count == 1 && n.Nodes[0].Tag == null && n.Tag is Entry item) AddChildren(n,item); };
         tree.AfterSelect += (_, e) => SelectEntry(e.Node?.Tag as Entry);
-        left.Controls.Add(FocusFrame(tree, Padding.Empty, new Padding(3)),0,4);
+        left.Controls.Add(FocusFrame(tree, Padding.Empty, new Padding(5)),0,2);
 
-        var body = VStack(PanelBackground, -30, -1, -40);
+        var body = VStack(PanelBackground, -30, -1, -44, -40);
         body.Margin = new Padding(0,7,0,0);
-        left.Controls.Add(body,0,5);
+        left.Controls.Add(body,0,3);
         field = TextLine("Select a field", Muted, 9, true);
         body.Controls.Add(field,0,0);
         StyleEditor(value, "Selected field value JSON");
         body.Controls.Add(FocusFrame(value, Padding.Empty, new Padding(6,4,6,4)),0,1);
-        apply = Button("Apply field", "Apply selected field edit");
+        apply = Button("Apply change", "Apply selected field edit");
         apply.Margin = new Padding(0,6,0,0); apply.Width = 110;
         apply.Click += (_, _) => ApplyField();
-        body.Controls.Add(apply,0,2);
+        var quick = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0,6,0,0) };
+        quick.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        quick.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,88));
+        command.PlaceholderText = "add 50  /  multiply 2  /  set 100";
+        command.AccessibleName = "Quick number command";
+        command.BorderStyle = BorderStyle.None;
+        command.BackColor = Inset;
+        command.ForeColor = Ink;
+        command.Dock = DockStyle.Fill;
+        command.MaxLength = 160;
+        quick.Controls.Add(FocusFrame(command,new Padding(0,0,6,6),new Padding(6,5,4,0)),0,0);
+        var previewButton = Button("Preview","Preview number command");
+        previewButton.Margin = Padding.Empty;
+        previewButton.Click += (_,_) => PreviewCommand();
+        command.KeyDown += (_,e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; PreviewCommand(); } };
+        quick.Controls.Add(previewButton,1,0);
+        body.Controls.Add(quick,0,2);
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        undo = Button("Undo edit","Undo last applied field change");
+        undo.Enabled = false;
+        undo.Width = 98;
+        undo.Margin = new Padding(8,6,0,0);
+        undo.Click += (_,_) =>
+        {
+            if (lastEdit == null) return;
+            raw.Text = lastEdit;
+            DetectFields();
+            PutStatus("Last field edit undone.");
+        };
+        buttons.Controls.Add(apply);
+        buttons.Controls.Add(undo);
+        body.Controls.Add(buttons,0,3);
 
-        var right = VStack(PanelBackground, -28, -1);
-        right.Padding = new Padding(10,6,10,8);
+        var right = VStack(PanelBackground, -46, -33, -1);
+        right.Padding = new Padding(16,8,16,14);
         right.Margin = Padding.Empty;
         work.Controls.Add(right,1,0);
-        right.Controls.Add(TextLine("JSON editor", Muted, 9, true),0,0);
+        var heading = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var headingText = TextLine("Save report", Ink, 16, true);
+        mode = Button("Advanced JSON","Switch between report and JSON");
+        mode.Dock = DockStyle.Right;
+        heading.Controls.Add(headingText);
+        heading.Controls.Add(mode);
+        right.Controls.Add(heading,0,0);
+        hintLabel = TextLine("Automatic detection  ·  Local processing", Muted, 10);
+        right.Controls.Add(hintLabel,0,1);
+        var content = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        right.Controls.Add(content,0,2);
+        content.Controls.Add(suggestions);
         StyleEditor(raw, "Save JSON source");
         raw.ReadOnly = true;
         raw.MaxLength = SaveDocument.Limit;
@@ -204,12 +226,24 @@ internal sealed class EditorForm : Form
         {
             if (changing || previous is null) return;
             dirty = true;
+            lastEdit = null;
+            undo.Enabled = false;
             SelectEntry(null);
             ResetHints("Press Detect fields to rescan");
             PutStatus("Edited · Validate JSON or save a copy.");
             edits.Stop(); edits.Start();
         };
-        right.Controls.Add(FocusFrame(raw, Padding.Empty, new Padding(8,5,8,5)),0,1);
+        var advanced = FocusFrame(raw, Padding.Empty, new Padding(8,5,8,5));
+        content.Controls.Add(advanced);
+        advanced.Visible = false;
+        mode.Click += (_,_) =>
+        {
+            advanced.Visible = !advanced.Visible;
+            suggestions.Visible = !advanced.Visible;
+            headingText.Text = advanced.Visible ? "JSON editor" : "Save report";
+            mode.Text = advanced.Visible ? "Save report" : "Advanced JSON";
+            if (!advanced.Visible && previous != null) DetectFields();
+        };
         edits.Tick += (_, _) => { edits.Stop(); if (previous != null) Reindex(false); };
 
         status = TextLine("Ready · Local files only", Muted, 10, true);
@@ -220,6 +254,13 @@ internal sealed class EditorForm : Form
         backup.Enabled = false;
         detect.Enabled = false;
         SelectEntry(null);
+        drop.Dock = DockStyle.Top;
+        drop.Height = 90;
+        drop.TextAlign = ContentAlignment.MiddleCenter;
+        drop.BackColor = Accent;
+        drop.Visible = false;
+        Controls.Add(drop);
+        drop.BringToFront();
         WireDrops(this);
         KeyDown += (_, e) =>
         {
@@ -267,7 +308,7 @@ internal sealed class EditorForm : Form
         b.FlatAppearance.BorderColor = Rule;
         b.FlatAppearance.BorderSize = chrome || primary ? 0 : 1;
         b.FlatAppearance.MouseOverBackColor = isClose ? Color.FromArgb(179, 49, 67)
-            : primary ? Color.FromArgb(209, 234, 98) : Rule;
+            : primary ? Color.FromArgb(255, 211, 142) : Rule;
         if (chrome) b.Dock = DockStyle.Fill;
         b.Enter += (_, _) => b.Invalidate();
         b.Leave += (_, _) => b.Invalidate();
@@ -361,10 +402,12 @@ internal sealed class EditorForm : Form
     private void WireDrops(Control canvas)
     {
         canvas.AllowDrop = true;
-        canvas.DragEnter += (_, ev) => SetDropEffect(ev);
+        canvas.DragEnter += (_, ev) => { SetDropEffect(ev); drop.Visible = ev.Effect == DragDropEffects.Copy; };
+        canvas.DragLeave += (_, _) => drop.Visible = false;
         canvas.DragOver += (_, ev) => SetDropEffect(ev);
         canvas.DragDrop += (_, ev) =>
         {
+            drop.Visible = false;
             if (DroppedFiles(ev) is [var path] && File.Exists(path)) TryOpenFile(path);
             else PutStatus("Drop one existing file at a time.", true);
         };
@@ -415,12 +458,14 @@ internal sealed class EditorForm : Form
         save.BackColor = Accent;
         save.ForeColor = Inset;
         save.FlatAppearance.BorderSize = 0;
-        save.FlatAppearance.MouseOverBackColor = Color.FromArgb(209, 234, 98);
+        save.FlatAppearance.MouseOverBackColor = Color.FromArgb(255, 211, 142);
         save.Enabled = true;
         backup.Enabled = true;
         detect.Enabled = true;
-        ResetHints("Press Detect fields to scan");
-        Reindex(false);
+        lastEdit = null;
+        undo.Enabled = false;
+        if (raw.Visible) mode.PerformClick();
+        else DetectFields();
         PutStatus("Opened · " + SaveDocument.Describe(loaded.Format));
     }
 
@@ -554,7 +599,6 @@ internal sealed class EditorForm : Form
         {
             suggestions.Items.Clear();
             suggestions.Items.Add(message);
-            suggestions.SelectedIndex = 0;
             suggestions.Enabled = false;
         }
         finally { buildingHints = false; }
@@ -570,16 +614,68 @@ internal sealed class EditorForm : Form
         {
             suggestions.BeginUpdate();
             suggestions.Items.Clear();
-            suggestions.Items.Add(hits.Count == 0 ? "Nothing matched · use the field tree" : $"Choose from {hits.Count} detected fields");
+            hintLabel.Text = hits.Count + " suggestions    /    Select a row to edit its value";
             foreach (var hit in hits) suggestions.Items.Add(new Suggestion(hit));
-            suggestions.SelectedIndex = 0;
+            if (hits.Count == 0) suggestions.Items.Add("No likely values found. Explore All fields.");
             suggestions.Enabled = hits.Count > 0;
         }
         finally { suggestions.EndUpdate(); buildingHints = false; }
-        if (hits.Count > 0 && hits[0].Kind == FieldHintKind.EngineSchema)
-            suggestions.SelectedIndex = 1;
-        else
-            PutStatus(hits.Count > 0 ? "Likely fields found · check each meaning before editing." : "No known or likely value found · use the field tree or raw JSON.");
+        if (hits.Count > 0) suggestions.SelectedIndex = 0;
+        else PutStatus("No matches · use All fields or Advanced JSON.");
+    }
+
+    private void PreviewCommand()
+    {
+        if (activeField == null || activeField.Value.ValueKind != JsonValueKind.Number)
+        {
+            PutStatus("Select a number first.", true);
+            return;
+        }
+        try
+        {
+            string before = activeField.Value.GetRawText();
+            value.Text = QuickEdit.Preview(before, command.Text);
+            PutStatus($"Preview    {before}  →  {value.Text}     ·     Choose Apply change to confirm.");
+        }
+        catch (InvalidDataException ex) { PutStatus(ex.Message,true); }
+    }
+
+    private void DrawReport(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= suggestions.Items.Count) return;
+        var bounds = e.Bounds;
+        bool selected = e.State.HasFlag(DrawItemState.Selected);
+        using var fill = new SolidBrush(selected ? Rule : Inset);
+        e.Graphics.FillRectangle(fill, bounds);
+        void Write(string text, Font font, Color color, int x, int w, int line, bool right = false)
+        {
+            var rect = new Rectangle(bounds.Left + x, bounds.Top + line * bounds.Height / 2, Math.Max(1,w), bounds.Height / 2);
+            TextRenderer.DrawText(e.Graphics, text, font, rect, color, TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter |
+                (right ? TextFormatFlags.Right : TextFormatFlags.Left));
+        }
+        if (suggestions.Items[e.Index] is not Suggestion row || indexed == null)
+        {
+            Write(suggestions.Items[e.Index]?.ToString() ?? "",Font,Ink,14,bounds.Width-28,0);
+            return;
+        }
+        var hint = row.Hint;
+        string number = Resolve(indexed.RootElement,hint.Address)?.GetRawText() ?? "";
+        var tint = hint.Category switch
+        {
+            "Health" => Warn, "Mana" => Color.LightSkyBlue, "Currency" or "Party gold" => Accent,
+            "Experience" or "Level" => Color.Plum, _ => Color.MediumAquamarine
+        };
+        using var stripe = new SolidBrush(tint);
+        e.Graphics.FillRectangle(stripe, bounds.Left, bounds.Top+8, 4, bounds.Height-16);
+        using var bold = new Font(Font.FontFamily, 11, FontStyle.Bold);
+        Write(hint.Category,bold,tint,16,bounds.Width/2,0);
+        Write(number,bold,Ink,bounds.Width/2,bounds.Width/2-16,0,true);
+        Write(Pointer(hint.Address),Font,Muted,16,bounds.Width-155,1);
+        Write(hint.Kind == FieldHintKind.EngineSchema ? "Engine match" : "Likely",Font,Muted,bounds.Width-140,124,1,true);
+        using var pen = new Pen(PanelBackground);
+        e.Graphics.DrawLine(pen,0,bounds.Bottom-1,bounds.Width,bounds.Bottom-1);
+        e.DrawFocusRectangle();
     }
 
     private static JsonElement? Resolve(JsonElement value, string[] path)
@@ -611,7 +707,7 @@ internal sealed class EditorForm : Form
         SelectEntry(new Entry(address, current));
         activeHint = hint.Hint.Kind;
         PutStatus(activeHint == FieldHintKind.EngineSchema
-            ? "Engine match · RPG Maker party gold. Edit the amount, then Apply field."
+            ? "Engine match · RPG Maker party gold. Edit the amount, then Apply change."
             : "Likely " + hint.Hint.Category.ToLowerInvariant() + " field · check its meaning before editing.");
     }
 
@@ -700,6 +796,8 @@ internal sealed class EditorForm : Form
 
     private void SelectEntry(Entry? entry)
     {
+        command.Clear();
+        command.Enabled = entry?.Value.ValueKind == JsonValueKind.Number;
         activeField = entry;
         activeHint = FieldHintKind.Heuristic;
         field.Text = entry is null ? "Select a field" : Pointer(entry.Address);
@@ -727,9 +825,14 @@ internal sealed class EditorForm : Form
                 return;
             }
             var next = JsonEdit.ReplaceScalar(raw.Text, entry.Address, value.Text);
+            var before = raw.Text;
             raw.Text = next;
-            edits.Stop();
-            Reindex(false);
+            lastEdit = before;
+            undo.Enabled = true;
+            DetectFields();
+            for (int i = 0; i < suggestions.Items.Count; i++)
+                if (suggestions.Items[i] is Suggestion row && row.Hint.Address.SequenceEqual(entry.Address))
+                    suggestions.SelectedIndex = i;
             PutStatus("Changed field · save a copy to keep your edits.");
         }
         catch (Exception ex) when (IsInputError(ex)) { PutStatus("Field not updated · " + SafeError(ex), true); }
@@ -796,15 +899,16 @@ internal sealed class EditorForm : Form
         if (cue.Effect != DragDropEffects.Copy)
             throw new InvalidOperationException("The raw editor rejected a single local file.");
         complete.Invoke(raw, [cue]);
-        if (!detect.Enabled || !backup.Enabled || suggestions.Enabled || suggestions.Items.Count != 1)
-            throw new InvalidOperationException("Detection must wait for an explicit click.");
-        detect.PerformClick();
-        if (suggestions.Items.Count < 2 || suggestions.Items[1] is not Suggestion detected
+        if (!detect.Enabled || !backup.Enabled || !suggestions.Enabled || this.drop.Visible)
+            throw new InvalidOperationException("Automatic report failed.");
+        if (suggestions.Items.Count < 2 || suggestions.Items[0] is not Suggestion detected
             || detected.Hint.Category != "Currency" || detected.Hint.Kind != FieldHintKind.Heuristic)
             throw new InvalidOperationException("The generic dropped fixture did not produce only a likely currency field.");
-        suggestions.SelectedIndex = 1;
+        suggestions.SelectedIndex = 0;
         if (value.Text != "42") throw new InvalidOperationException("The suggested field did not select the fixture value.");
-        value.Text = "43";
+        command.Text = "add 1";
+        PreviewCommand();
+        if (value.Text != "43") throw new InvalidOperationException("Preview failed.");
         apply.PerformClick();
         Reindex(true);
         if (!status.Text.StartsWith("Valid JSON", StringComparison.Ordinal))
@@ -853,13 +957,13 @@ internal sealed class EditorForm : Form
             byte[] baseline = File.ReadAllBytes(engineFixture);
             File.WriteAllBytes(slot, baseline);
             OpenFile(slot);
-            if (suggestions.Enabled) throw new InvalidOperationException("An engine file triggered an automatic scan.");
+            if (!suggestions.Enabled) throw new InvalidOperationException("Engine scan failed.");
             File.WriteAllText(slot, "Source changed after opening");
             TryOpenFile(slot);
             if (!status.Text.Contains("Still editing slot.rpgsave", StringComparison.Ordinal))
                 throw new InvalidOperationException("Unsupported input did not clearly identify the retained save.");
             detect.PerformClick();
-            if (suggestions.Items.Count < 2 || suggestions.Items[1] is not Suggestion hit ||
+            if (suggestions.Items.Count < 2 || suggestions.Items[0] is not Suggestion hit ||
                 hit.Hint.Kind != FieldHintKind.EngineSchema || value.Text != "42" ||
                 field.Text != "/party/_gold")
                 throw new InvalidOperationException("Known party gold was not found or selected.");
