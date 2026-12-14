@@ -80,5 +80,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          gh release create v0.2.0 dist/SaveLantern-v0.2.0-win-x64.zip dist/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Save Lantern v0.2.0" --notes "Native, offline Windows x64 editor with likely-field suggestions and content-based JSON, GZip JSON, and RPG Maker MV/MZ detection. Extract the ZIP, then run SaveLantern.exe. Requires Microsoft .NET Desktop Runtime 10 x64. Keep your original game save; use Save a Copy. See the README for precise format coverage and limitations. The exact ZIP passed the Windows runner's save-format and native drop-handler, suggestion and UI tests. This project publishes unsigned binaries."
+          gh release create v0.2.0 dist/SaveLantern-v0.2.0-win-x64.zip dist/SHA256SUMS.txt dist/ui-preview.png \
+            --target "$GITHUB_SHA" --title "Save Lantern v0.2.0" --notes "Native, offline Windows x64 editor with automatic save reports, local number commands, undo, verified copies and content-based JSON, Base64 JSON, GZip JSON, and RPG Maker MV/MZ detection. Extract the ZIP, then run SaveLantern.exe. Requires Microsoft .NET Desktop Runtime 10 x64. Keep your original game save; use Save a Copy. See the README for precise format coverage and limitations. The exact ZIP passed the Windows runner's save-format and native drop-handler, suggestion and UI tests. This project publishes unsigned binaries."
