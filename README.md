@@ -6,7 +6,7 @@ A lightweight native Windows editor for **your own offline game saves**. Inspect
 
 ## Edit a save
 
-1. Download the [Windows x64 ZIP](https://github.com/kavianpcx/save-lantern/releases/latest) and extract the whole archive. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) if needed. Run **SaveLantern.exe**.
+1. Download the [Windows x64 ZIP](https://github.com/kavianpcx/save-lantern/releases/download/v0.2.0/SaveLantern-v0.2.0-win-x64.zip) and extract the whole archive. Install the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) if needed. Run **SaveLantern.exe**.
 2. Close the game. Drop one local save anywhere in the window or choose **Open file**. Use **Export backup** for an exact copy of the original.
 3. Review the automatic **Save report**. Select a row and check its path. For example, current health and maximum health may be separate values. **Likely** means a guess based on field names and structure. The report scans up to 20,000 nodes with six guesses per category. Search **All fields** for more.
 4. Type a replacement value or preview a command on a selected whole number. Check the result, then choose **Apply change**. **Undo edit** reverses the most recent field edit until another field or raw edit.
